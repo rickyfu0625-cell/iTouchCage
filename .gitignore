@@ -1,0 +1,29 @@
+# Only reviewed source, tests and documentation belong in the repository.
+# In particular, keep local builds, diagnostics and archives out of Git.
+/*
+!/.gitignore
+!/.clang-format
+!/.gitattributes
+!/README.md
+!/LICENSE
+!/Resources/
+!/Sources/
+!/Tests/
+!/Scripts/
+!/docs/
+/Resources/*
+!/Resources/Info.plist
+/Sources/*
+!/Sources/*.h
+!/Sources/*.m
+/Tests/*
+!/Tests/*.h
+!/Tests/*.m
+!/Tests/run.sh
+/Scripts/*
+!/Scripts/*.m
+!/Scripts/*.sh
+/docs/*
+!/docs/*.md
+!/docs/*.png
+.DS_Store
