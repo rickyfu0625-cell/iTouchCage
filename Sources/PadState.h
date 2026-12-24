@@ -18,6 +18,8 @@ typedef struct {
     // Discovery and event routing on the main run loop.
     CFArrayRef devices;
     _Atomic(void *) device;
+    // A runtime-only Multitouch ID, separate from the HID event sender.
+    _Atomic(uint64_t) actuatorID;
     uint64_t target;
     BOOL enabled, motion, canPulse;
     BOOL dropped[2], held[2];

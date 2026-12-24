@@ -6,6 +6,8 @@ static void detachPad(PadState *ctx) {
         return;
     os_unfair_lock_lock(&lock);
     ctx->device = NULL;
+    ctx->actuatorID = 0;
+    ctx->canPulse = NO;
     ctx->lastMovement = 0;
     ctx->contacts = (Contacts){0};
     configureLevelsLocked(ctx, (EdgeLayout){0}, YES);
@@ -46,6 +48,10 @@ static void discoverPads(void) {
         ctx->devices = CFRetain(inventory);
         ctx->target = entry;
         ctx->canPulse = ![deviceProperty(s, CFSTR("ActuationSupported")) isEqual:@NO];
+        id actuatorID = deviceProperty(s, CFSTR("Multitouch ID"));
+        ctx->actuatorID = ctx->canPulse && [actuatorID isKindOfClass:NSNumber.class]
+                              ? [actuatorID unsignedLongLongValue]
+                              : 0;
         ctx->device = device;
         regFrame(device, frame);
         startDevice(device, 0);

@@ -94,14 +94,29 @@ static void finishEdge(uint64_t epoch) {
         (!old.three && (ctx->held[0] || anyPressed())) || !cursorPosition(&here) ||
         gap(here, old.visible) > 1.5)
         return;
-    if (wasLocked ? reassertPosition(here) : resync(here)) {
+    // At lift, never move to a stale anchor or detour via an adjacent pixel.
+    if ((wasLocked || old.fixed) ? reassertPosition(here) : resync(here)) {
         restored++;
         recent = old;
         syncTime = now();
     } else
         restoreError++;
 }
-static void recordMove(PadState *ctx, uint64_t key, CGPoint raw, double time, BOOL three) {
+// The displayed hardware cursor may be sampled partway along a move before
+// Quartz discards it. Only retain the anchor for points on that move's path.
+// A position outside both paths is an unrelated change and takes priority.
+static BOOL onHeldPath(CGPoint here, CGPoint start, CGPoint end) {
+    if (gap(here, start) <= 1.5)
+        return YES;
+    CGFloat dx = end.x - start.x, dy = end.y - start.y;
+    CGFloat square = dx * dx + dy * dy;
+    if (!isfinite(square) || square < .0001)
+        return NO;
+    CGFloat t = ((here.x - start.x) * dx + (here.y - start.y) * dy) / square;
+    t = fmax(0, fmin(1, t));
+    return gap(here, CGPointMake(start.x + t * dx, start.y + t * dy)) <= 1.5;
+}
+static void recordMove(PadState *ctx, uint64_t key, CGPoint raw, double time, BOOL three, BOOL fixed) {
     if (ctx != cursorOwner)
         forgetCursor();
     cursorOwner = ctx;
@@ -115,17 +130,26 @@ static void recordMove(PadState *ctx, uint64_t key, CGPoint raw, double time, BO
         return;
     if (filtering && localSource && !ctx->held[1] &&
         (three || (!ctx->held[0] && (!anyPressed() || ctx->dropped[0] || ctx->dropped[1])))) {
+        BOOL continuous = fixed && pin.fixed && pin.pending && pin.epoch == key && lockedInterval &&
+                          time >= pin.last && time - pin.last < .068;
+        // A controller can report its proposed hardware location before a
+        // rejected move reaches the event tap. Never walk the held point
+        // along those proposals. Independent mouse/app events clear the pin
+        // in dispatchInput, and unrelated external warps take precedence.
+        if (continuous &&
+            (onHeldPath(visible, pin.visible, raw) || onHeldPath(visible, pin.visible, pin.proposed)))
+            visible = pin.visible;
         if (!lockedInterval) {
             CGEventSourceSetLocalEventsSuppressionInterval(localSource, .068);
             lockedInterval = YES;
-            if (!resync(visible))
+            if (!fixed && !resync(visible))
                 restoreError++;
         }
         if (!reassertPosition(visible))
             restoreError++;
     }
     recent = (EdgePin){0};
-    pin = (EdgePin){key, visible, raw, time, YES, three};
+    pin = (EdgePin){key, visible, raw, time, YES, three, fixed};
     // A real up or a move into the center ends this immediately. The 58 ms
     // fallback runs before the 68 ms window expires if the device goes quiet.
     // Nothing can renew it in the absence of another blocked movement.
@@ -136,8 +160,9 @@ static void recordMove(PadState *ctx, uint64_t key, CGPoint raw, double time, BO
 }
 static BOOL trustedMotion(PadState *ctx, Contacts c, uint64_t from, CGEventType type, BOOL systemEvent,
                           double t) {
-    return confirmedContinuation(from, ctx->target, ctx->motion && type == kCGEventMouseMoved, systemEvent,
-                                 c.count == 1 && c.edge == 1 && !c.invalid && c.movingUntil > t, c.epoch, t);
+    return confirmedContinuation(
+        from, ctx->target, ctx->motion && type == kCGEventMouseMoved, systemEvent,
+        c.count == 1 && (c.edge == 1 || c.controlScroll) && !c.invalid && c.movingUntil > t, c.epoch, t);
 }
 // If the very next valid event was already queued before the contact-end
 // callback, preserve its own step but remove a stale absolute offset.
@@ -215,9 +240,9 @@ static void handoff(PadState *ctx, CGEventType type, CGEventRef event, uint64_t 
         CGEventSetLocation(event, corrected);
         if (type == kCGEventMouseMoved)
             writeDelta(event, here, corrected);
-        if (resync(corrected)) {
+        if (prev.fixed ? reassertPosition(corrected) : resync(corrected)) {
             restored++;
-            recent = (EdgePin){prev.epoch, corrected, pt, time, YES};
+            recent = (EdgePin){prev.epoch, corrected, pt, time, YES, NO, prev.fixed};
             syncTime = now();
         } else
             restoreError++;

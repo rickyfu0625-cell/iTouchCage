@@ -6,7 +6,7 @@ typedef struct {
     int steps;
     double changed;
     PadState *owner;
-    BOOL haptics;
+    BOOL haptics, single;
 } LevelRequest;
 static LevelRequest request;
 static uint64_t nextStroke;
@@ -53,9 +53,14 @@ static void observeControlsLocked(PadState *ctx, Contacts *c) {
         return;
     EdgeGesture *g = &ctx->gesture;
     int delta = trackGesture(g, c, ctx->margin, ctx->layout);
-    if (c->count >= 3 || c->invalid)
+    if (c->count >= 3 || c->invalid || (ctx->layout.single && (c->count != 1 || c->ids[0] != g->ids[0])))
         g->claimed = NO;
     c->controlScroll = g->claimed;
+    // Once one finger has changed a level, a slight drift across the
+    // boundary stops adjustments, but must not kick the pointer back into
+    // motion. Keep just that finger captured through its lift.
+    if (ctx->layout.single && g->claimed)
+        c->until = c->frameTime + .15;
     if (c->controlScroll || (!c->count && ctx->contacts.controlScroll)) {
         c->clickUntil = fmax(c->clickUntil, c->frameTime + .13);
         c->centerTapThrough = 0;
@@ -80,7 +85,8 @@ static void observeControlsLocked(PadState *ctx, Contacts *c) {
         // Don't query a monitor for ordinary single-finger palm rests.
         if (ctx->layout.single && !delta)
             return;
-        request = (LevelRequest){++nextStroke, g->action, 0, c->frameTime, ctx, ctx->layout.haptics};
+        request = (LevelRequest){++nextStroke,        g->action,         0, c->frameTime, ctx,
+                                 ctx->layout.haptics, ctx->layout.single};
         liveStroke = request.id;
         signalLevelsLocked();
     }
@@ -123,6 +129,11 @@ static void pumpLevels(void) {
             if (r.id) {
                 session.status = beginDevice(&session.device, r.action);
                 session.device.stroke = r.id;
+                // Keep a one-finger drag on the direct device path from its
+                // first tick. Media-key posts may disturb the active pointer
+                // hold and reintroduce raw travel on the built-in pad.
+                if (r.single)
+                    session.device.directOnly = YES;
                 session.value = session.device.initial;
             }
         }

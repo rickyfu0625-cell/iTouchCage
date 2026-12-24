@@ -24,25 +24,7 @@ static int displayArea(PadState *ctx, Contacts c) {
     return 6;
 }
 
-static BOOL shouldPulse(LevelRequest r, LevelStatus state, BOOL changed, double time) {
-    if (!r.haptics || state != LevelOK || !changed || !r.id || r.id != liveStroke || time < r.changed ||
-        time - r.changed > .18 || !r.owner || !r.owner->canPulse)
-        return NO;
-    // AppKit selects the current input device. Avoid ambiguous feedback when
-    // the user moves both pads, or when the original fingers have lifted.
-    os_unfair_lock_lock(&lock);
-    PadState *other = &pads[1 - kindOfPad(r.owner)];
-    BOOL active = request.id == r.id && r.owner->gesture.phase == Adjusting &&
-                  r.owner->contacts.adjusting == r.action &&
-                  !(other->contacts.count && other->lastMovement > r.changed);
-    os_unfair_lock_unlock(&lock);
-    return active;
-}
-static void pulse(void) {
-    [NSHapticFeedbackManager.defaultPerformer performFeedbackPattern:NSHapticFeedbackPatternLevelChange
-                                                     performanceTime:NSHapticFeedbackPerformanceTimeNow];
-}
-static void (*performPulse)(void) = pulse;
+#include "Haptics.h"
 
 @interface App : NSObject <NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate, NSPopoverDelegate> {
     NSWindow *win;
@@ -61,6 +43,7 @@ static void (*performPulse)(void) = pulse;
     BOOL loaded, started, wanted, authorized, problem;
     double nativeIndicatorUntil;
     EdgeAction nativeAction;
+    uint64_t nativeStroke;
     double checkAt, retryAt, scanAt, lastDrawnFrame;
     int lastArea;
     PadKind selected;
@@ -99,8 +82,13 @@ static void (*performPulse)(void) = pulse;
         !configs[kindOfPad(r.owner)].layout.enabled || (liveStroke && liveStroke != r.id))
         return;
     if (shouldPulse(r, state, changed, now()))
-        performPulse();
+        deliverPulse(r);
+    if (r.single && !native && changed && state == LevelOK && directIndicator(r.action, value)) {
+        [levelPanel orderOut:nil];
+        return;
+    }
     if (native && state == LevelOK) {
+        nativeStroke = r.id;
         nativeIndicatorUntil = now() + 1.1;
         nativeAction = r.action;
         [levelPanel orderOut:nil];
@@ -108,7 +96,7 @@ static void (*performPulse)(void) = pulse;
     }
     // A final fractional step at a limit can use the direct backend while
     // macOS is still showing the indicator for the last full step.
-    if (state == LevelOK && r.action == nativeAction && now() < nativeIndicatorUntil)
+    if (state == LevelOK && r.id == nativeStroke && r.action == nativeAction && now() < nativeIndicatorUntil)
         return;
     if (!levelPanel)
         levelPanel = [LevelHUD new];
@@ -163,7 +151,9 @@ static void (*performPulse)(void) = pulse;
     [self addItem:menu title:toggleItem.title selector:@selector(toggle:) kind:selected tag:0];
     [menu addItem:NSMenuItem.separatorItem];
     NSString *version = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"";
-    NSString *line = [NSString stringWithFormat:@"iTouchCage %@   ·   %@", version, status];
+    NSString *build = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"];
+    NSString *label = build.length ? [NSString stringWithFormat:@"%@ (%@)", version, build] : version;
+    NSString *line = [NSString stringWithFormat:@"iTouchCage %@   ·   %@", label, status];
     [self addItem:menu title:line selector:NULL kind:selected tag:0];
     if (filtering) {
         NSString *stats = [NSString stringWithFormat:@"拦截   点按 %lld   移动 %lld   滚动 %lld", blockedDown,

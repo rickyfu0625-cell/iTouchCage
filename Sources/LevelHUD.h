@@ -1,3 +1,47 @@
+// Older macOS versions expose a display-only system HUD. Don't post
+// synthetic keys to get it during a one-finger pointer hold. On newer
+// systems the legacy selector can exist but do nothing.
+@protocol ITCLevelIndicator <NSObject>
++ (id<ITCLevelIndicator>)sharedManager;
+- (void)showImage:(NSInteger)image
+       onDisplayID:(CGDirectDisplayID)display
+          priority:(uint32_t)priority
+     msecUntilFade:(uint32_t)ms
+    filledChiclets:(uint32_t)amount
+     totalChiclets:(uint32_t)total
+            locked:(bool)locked;
+@end
+static BOOL showSystemIndicator(id<ITCLevelIndicator> manager, CGDirectDisplayID display, EdgeAction action,
+                                double level) {
+    if (!display || !unitLevel(level) || (action != AdjustBrightness && action != AdjustVolume) ||
+        ![manager respondsToSelector:@selector
+                  (showImage:onDisplayID:priority:msecUntilFade:filledChiclets:totalChiclets:locked:)])
+        return NO;
+    NSInteger image = action == AdjustBrightness ? 1 : (level > 0 ? 3 : 4);
+    [manager showImage:image
+           onDisplayID:display
+              priority:0x1f4
+         msecUntilFade:800
+        filledChiclets:(uint32_t)lround(level * 64)
+         totalChiclets:64
+                locked:false];
+    return YES;
+}
+static BOOL requestDirectIndicator(EdgeAction action, double level) {
+    if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 26)
+        return NO;
+    static Class<ITCLevelIndicator> manager;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        if (dlopen("/System/Library/PrivateFrameworks/OSD.framework/OSD", RTLD_LAZY))
+            manager = (Class<ITCLevelIndicator>)NSClassFromString(@"OSDManager");
+    });
+    if (![manager respondsToSelector:@selector(sharedManager)])
+        return NO;
+    return showSystemIndicator([manager sharedManager], CGMainDisplayID(), action, level);
+}
+static BOOL (*directIndicator)(EdgeAction, double) = requestDirectIndicator;
+
 // Only for direct controls (e.g. DDC), quiet unmute and errors. Successful
 // media-key steps rely on the system indicator and never show a second panel.
 static NSString *levelMessage(EdgeAction action, LevelStatus status) {

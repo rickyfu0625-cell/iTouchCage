@@ -27,6 +27,14 @@ static void (*regFrame)(void *, Frame), (*unregFrame)(void *, Frame);
 static void (*startDevice)(void *, int), (*stopDevice)(void *, int);
 static CFTypeRef (*copyHID)(CGEventRef);
 static uint64_t (*sender)(CFTypeRef);
+// Optional actuator support. Missing symbols never disable filtering.
+typedef struct {
+    CFTypeRef (*create)(uint64_t);
+    IOReturn (*open)(CFTypeRef, UInt32);
+    IOReturn (*actuate)(CFTypeRef, SInt32, UInt32, Float32, Float32);
+    IOReturn (*close)(CFTypeRef);
+} HapticAPI;
+static HapticAPI actuator;
 static BOOL loadAPIs(void) {
     void *lib =
         dlopen("/System/Library/PrivateFrameworks/MultitouchSupport.framework/MultitouchSupport", RTLD_NOW);
@@ -42,6 +50,10 @@ static BOOL loadAPIs(void) {
     GET(unregFrame, UnregisterContactFrameCallback);
     GET(startDevice, DeviceStart);
     GET(stopDevice, DeviceStop);
+    actuator.create = dlsym(lib, "MTActuatorCreateFromDeviceID");
+    actuator.open = dlsym(lib, "MTActuatorOpen");
+    actuator.actuate = dlsym(lib, "MTActuatorActuate");
+    actuator.close = dlsym(lib, "MTActuatorClose");
     copyHID = dlsym(RTLD_DEFAULT, "CGEventCopyIOHIDEvent");
     sender = dlsym(RTLD_DEFAULT, "IOHIDEventGetSenderID");
     return copyHID && sender;
@@ -173,6 +185,9 @@ static int frame(void *device, Touch *t, int count, double stamp, int index) {
         next.clickUntil = (prev->count && prev->clickUntil > time) ? time + .13 : prev->clickUntil;
         next.until = (prev->count && prev->until > time) ? time + .08 : prev->until;
     }
+    // Observe before assigning the movement epoch: an accepted one-finger
+    // control can keep ownership even if it drifts past the inner boundary.
+    observeControlsLocked(ctx, &next);
     uint64_t ending = 0;
     if (next.count && next.until > time) {
         BOOL same = prev->count && prev->epoch && prev->until > time;
@@ -193,7 +208,6 @@ static int frame(void *device, Touch *t, int count, double stamp, int index) {
             break;
         }
     }
-    observeControlsLocked(ctx, &next);
     ctx->contacts = next;
     os_unfair_lock_unlock(&lock);
     if (ending)
@@ -285,12 +299,14 @@ static CGEventRef route(PadState *ctx, CGEventType type, CGEventRef event, uint6
             blockedDown++;
         else if (type == kCGEventMouseMoved) {
             blockedMove++;
-            recordMove(ctx, c.epoch, CGEventGetLocation(event), time, groupedMove);
+            BOOL fixed = !groupedMove && c.count <= 1 &&
+                         (ctx == &pads[BuiltInPad] || (ctx->layout.enabled && ctx->layout.single));
+            recordMove(ctx, c.epoch, CGEventGetLocation(event), time, groupedMove, fixed);
         } else if ((type == kCGEventLeftMouseDragged || type == kCGEventRightMouseDragged) && ctx->motion) {
             // A rejected drag can continue outside the strip. Keep the pair
             // blocked until its up event and discard any accumulated travel.
             blockedMove++;
-            recordMove(ctx, c.epoch ?: UINT64_MAX, CGEventGetLocation(event), time, NO);
+            recordMove(ctx, c.epoch ?: UINT64_MAX, CGEventGetLocation(event), time, NO, NO);
         } else if (cursorOwner == ctx && pin.pending &&
                    (type == kCGEventLeftMouseUp || type == kCGEventRightMouseUp)) {
             uint64_t key = pin.epoch;

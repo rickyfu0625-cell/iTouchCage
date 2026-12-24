@@ -113,14 +113,15 @@ int main(void) {
             @"Transport" : @"FIFO",
             @"VendorID" : @0,
             @"entry" : @101,
-            @"ActuationSupported" : @NO
+            @"ActuationSupported" : @NO,
+            @"Multitouch ID" : @1122
         });
         NSDictionary *mouse = fixture(@{
             @"HIDPointerAccelerationType" : @"HIDMouseAcceleration",
             @"Product" : @"Magic Trackpad",
             @"entry" : @102
         });
-        NSDictionary *renamed = fixture(@{@"Product" : @"书桌"});
+        NSDictionary *renamed = fixture(@{@"Product" : @"书桌", @"Multitouch ID" : @3344});
         NSDictionary *usb = fixture(
             @{@"Transport" : @"USB",
               @"VendorID" : @0x05ac,
@@ -129,14 +130,16 @@ int main(void) {
         inventory = @[ builtIn, mouse ];
         [scanner scanAfterTimeout];
         expectPads(0, 101);
-        assert(!pads[BuiltInPad].canPulse);
+        assert(!pads[BuiltInPad].canPulse && !pads[BuiltInPad].actuatorID);
         inventory = @[ builtIn, mouse, renamed, usb ];
         discoverPads();
         expectPads(201, 101);
         assert(pads[ExternalPad].canPulse && starts == 2 && stops == 0);
+        assert(pads[ExternalPad].actuatorID == 3344);
         discoverPads();
         assert(starts == 2 && stops == 0);
         detachPad(&pads[ExternalPad]);
+        assert(!pads[ExternalPad].actuatorID && !pads[ExternalPad].canPulse);
         expectPads(0, 101);
         discoverPads();
         expectPads(201, 101);

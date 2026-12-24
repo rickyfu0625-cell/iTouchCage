@@ -3,7 +3,7 @@ typedef struct {
     uint64_t epoch;
     CGPoint visible, proposed;
     double last;
-    BOOL pending, three;
+    BOOL pending, three, fixed;
 } EdgePin;
 static EdgePin pin;
 static uint64_t nextEpoch;

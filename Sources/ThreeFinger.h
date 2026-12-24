@@ -108,7 +108,7 @@ static BOOL routeThree(PadState *ctx, CGEventType type, CGEventRef event, uint64
         suppressed++;
         matched++;
         blockedMove++;
-        recordMove(ctx, ctx->drag.epoch ?: UINT64_MAX, CGEventGetLocation(event), time, YES);
+        recordMove(ctx, ctx->drag.epoch ?: UINT64_MAX, CGEventGetLocation(event), time, YES, NO);
         *result = NULL;
         return YES;
     }

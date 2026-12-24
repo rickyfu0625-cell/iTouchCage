@@ -51,7 +51,9 @@ Click any edge label or strip to set its width and action. Choose amber for brig
 
 - **Start anywhere on a strip.** Both fingers must start on the same edge in the default two-finger mode. Moving in from the center cannot trigger an adjustment. Lift and start again if you change the number of fingers or leave the strip. Side strips include the corners.
 - **Pick a mode for each device.** Choose **单指** (one finger), **双指** (two fingers) or **仅防误触** (keep protection and remember assignments). Widths range from 0% to 40%. A zero-width edge allows normal input. Assigning a control to it sets the width to 15%. Upgrades preserve external settings.
-- **Check the result.** The app prefers macOS indicators for volume and a single built-in display. Direct adjustments such as external brightness or quiet unmuting use a compact readout. Each changed step requests haptic feedback where supported. Toggle it under **⋯**. macOS selects the active device.
+- **Keep the pointer still.** During a one-finger adjustment, drifting into the center stops the adjustment. Lift and touch the center again to move the pointer.
+- **Check the result.** Two-finger gestures prefer system indicators for volume and a single built-in display. One-finger gestures adjust the device directly and show a compact readout on macOS 26 and later. Direct external brightness and quiet unmuting may also use this readout.
+- **Feel each step.** A successful change requests a single firm tap on the trackpad in use. Toggle feedback under **⋯**. Feedback depends on hardware and OS support. System click settings are unchanged.
 
 ## How gestures work
 

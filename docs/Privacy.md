@@ -10,13 +10,13 @@ iTouchCage 在 Mac 本机完成防误触和沿边调节，无需账号。应用�
 
 | 数据 | 用途 | 保留方式 |
 | --- | --- | --- |
-| 设备类型、连接方式、厂商标识和当前设备编号 | 区分内置触控板、外接妙控板和鼠标 | 运行时使用，不写入应用偏好 |
+| 设备类型、连接方式、厂商标识、设备编号和多点触控编号 | 区分触控板和鼠标，向正在操作的触控板发送触感反馈 | 运行时使用，不写入应用偏好 |
 | 触点位置、触点编号、时间、指针位置和事件来源 | 判断触点所在区域，处理手势和边缘误触 | 在内存中处理，不保存操作轨迹 |
 | 当前输出设备、音量、静音状态和显示器亮度 | 识别调节手势时读取相应数值，沿边滑动达到阈值后才调整 | 应用不保存历史值，实际调节结果由系统或设备保留 |
 | 拦截次数 | 在设置中显示本次过滤统计 | 仅在内存中计数 |
 | 设备开关、边缘宽度、功能、手指数和触感偏好 | 下次启动时恢复设置 | 保存在这台 Mac 的应用偏好中 |
 
-应用不记录按键，不读取剪贴板，不录屏，也不录音。调节时会检查修饰键是否按下，避免触发系统快捷键。应用可向 macOS 发送音量或亮度媒体键事件，并向系统请求触感反馈。静音时向增加方向滑动会先尝试把音量调低，确认后解除静音。系统控制权限和登录项由 macOS 管理。
+应用不记录按键，不读取剪贴板，不录屏，也不录音。双指调节时，应用可向 macOS 发送音量或亮度媒体键事件，发送前会检查修饰键以避免触发快捷键。单指调节直接更改设备数值。开启触感后，应用会向对应触控板请求一次敲击，不支持时回退到系统反馈。静音时向增加方向滑动会先尝试把音量调低，确认后解除静音。系统控制权限和登录项由 macOS 管理。
 
 ## 如何停止
 
@@ -40,7 +40,7 @@ iTouchCage works locally on your Mac. It requires no account, makes no network r
 
 System control permission lets the app intercept accidental pointer, click, drag and scroll events while you work in other apps. Device identifiers and connection details identify the built-in trackpad and external Magic Trackpad separately. Contact positions, timing, pointer locations, event sources and counters are processed in memory. The app does not save a touch history.
 
-Edge adjustments use the current display brightness, audio output level and mute state. The app does not keep a history of these values. The system or device retains the resulting adjustment. It checks modifier flags to avoid shortcuts and can send brightness and volume media keys to macOS. Increasing volume from mute first attempts to confirm a quiet output level. Haptic feedback uses the system performer. The app does not log keystrokes, read the clipboard, capture the screen or record audio.
+Edge adjustments use the current display brightness, audio output level and mute state. The app does not keep a history of these values. The system or device retains the resulting adjustment. Two-finger adjustments can send brightness and volume media keys after checking modifier flags to avoid shortcuts. One-finger gestures adjust the output directly. Increasing volume from mute first attempts to confirm a quiet output level. A temporary multitouch identifier routes haptic feedback to the active trackpad. The app falls back to the system performer when needed. The app does not log keystrokes, read the clipboard, capture the screen or record audio.
 
 Device settings, widths, gesture assignments, finger counts and haptic preferences are saved in local preferences. macOS manages login items and permissions. Pausing disables filtering and adjustments while the live touch preview can still receive contacts. Closing the window leaves iTouchCage running. Quit from the menu bar to stop receiving touches. You can turn off launch at login and revoke access in System Settings.
 
