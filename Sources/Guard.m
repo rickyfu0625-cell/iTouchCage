@@ -103,6 +103,7 @@ static BOOL findPad(void) {
     return NO;
 }
 #include "Cursor.h"
+#include "EdgeSettings.h"
 typedef struct {
     double left, right, bottom, top;
 } Margins;
@@ -123,6 +124,8 @@ typedef struct {
     CGPoint origin[16];
     BOOL solo, tapCandidate;
     double centerTapThrough;
+    BOOL controlScroll;
+    EdgeAction adjusting;
 } Contacts;
 static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
 static Contacts current;
@@ -140,12 +143,19 @@ static BOOL inBand(CGPoint p, Margins m) {
            (float)p.y > (float)(1 - m.top);
 }
 #include "Bands.h"
+#include "EdgeGesture.h"
+#include "LevelDevice.h"
+#include "LevelWorker.h"
 // Classify this frame only. Preserve accepted button pairs in shouldDrop.
 static int frame(void *device, Touch *t, int count, double stamp, int index) {
-    if (device != pad)
+    if (!device || device != pad)
         return 0;
     double time = now();
     os_unfair_lock_lock(&lock);
+    if (device != pad) {
+        os_unfair_lock_unlock(&lock);
+        return 0;
+    }
     Contacts next = {.frameTime = time};
     if (count > 16 || count < 0 || (count && !t))
         next.invalid = YES;
@@ -184,6 +194,7 @@ static int frame(void *device, Touch *t, int count, double stamp, int index) {
         if (!next.count && next.until > time)
             next.epoch = current.epoch;
     }
+    observeControlsLocked(&next);
     current = next;
     os_unfair_lock_unlock(&lock);
     if (ending)
@@ -207,7 +218,7 @@ static BOOL isDown(CGEventType type) {
 }
 static BOOL blockFor(Contacts c, CGEventType type, double time) {
     if (type == kCGEventScrollWheel)
-        return interior(c) < 2 && (c.edge > 0 || c.clickUntil > time);
+        return c.controlScroll || (interior(c) < 2 && (c.edge > 0 || c.clickUntil > time));
     if (type == kCGEventLeftMouseDown && c.centerTapThrough > time && !interior(c))
         return NO;
     if (isDown(type))
@@ -301,6 +312,7 @@ static CGEventRef route(CGEventType type, CGEventRef event, uint64_t from, doubl
 }
 static CGEventRef handle(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *context) {
     if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
+        configureLevels((EdgeLayout){0}, NO);
         failed = YES;
         filtering = NO;
         return event;
@@ -318,6 +330,7 @@ static CGEventRef handle(CGEventTapProxy proxy, CGEventType type, CGEventRef eve
     return route(type, event, from, time, c);
 }
 static void stopFilter(void) {
+    configureLevels((EdgeLayout){0}, NO);
     finishEdge(pin.epoch);
     clearPin();
     disarmDrag();
@@ -377,6 +390,8 @@ static BOOL enableFilter(void) {
 
 // Resolve dynamic colors in the active drawing appearance. Storing a CGColor
 // on a layer at launch leaves a stale background after a system theme switch.
+#include "EdgeStyle.h"
+#include "LevelHUD.h"
 @interface SettingsSurface : NSView
 @end
 @implementation SettingsSurface
@@ -384,8 +399,8 @@ static BOOL enableFilter(void) {
     return YES;
 }
 - (void)drawRect:(NSRect)dirty {
-    [NSColor.windowBackgroundColor setFill];
-    NSRectFill(dirty);
+    [[[NSGradient alloc] initWithStartingColor:tone(0x1a2029, 0xf7f9fc)
+                                   endingColor:tone(0x11161e, 0xebeff5)] drawInRect:self.bounds angle:-75];
 }
 - (void)viewDidChangeEffectiveAppearance {
     [super viewDidChangeEffectiveAppearance];
@@ -394,55 +409,5 @@ static BOOL enableFilter(void) {
         child.needsDisplay = YES;
 }
 @end
-@interface MapView : NSView
-@end
-@implementation MapView
-- (void)drawRect:(NSRect)dirty {
-    NSRect b = self.bounds;
-    NSBezierPath *outer = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(b, 1, 1) xRadius:14 yRadius:14];
-    [[NSColor.systemOrangeColor colorWithAlphaComponent:.34] setFill];
-    [outer fill];
-    [NSGraphicsContext saveGraphicsState];
-    [outer addClip];
-    NSRect inner = NSMakeRect(b.size.width * margin.left, b.size.height * margin.bottom,
-                              b.size.width * (1 - margin.left - margin.right),
-                              b.size.height * (1 - margin.top - margin.bottom));
-    [NSColor.controlBackgroundColor setFill];
-    NSRectFill(inner);
-    [NSColor.separatorColor setStroke];
-    [NSBezierPath strokeRect:inner];
-    Contacts c = readContacts();
-    if (!c.count) {
-        NSString *s = @"在外接板上轻滑，查看触点";
-        NSDictionary *a = @{
-            NSFontAttributeName : [NSFont systemFontOfSize:13],
-            NSForegroundColorAttributeName : NSColor.secondaryLabelColor
-        };
-        NSSize z = [s sizeWithAttributes:a];
-        [s drawAtPoint:NSMakePoint(NSMidX(b) - z.width / 2, NSMidY(b) - z.height / 2) withAttributes:a];
-    }
-    for (int i = 0; i < c.count; i++) {
-        CGPoint p = c.p[i];
-        BOOL outside = atEdge(&c, i);
-        if (outside && interior(c) > 0 && !(edgeDrag.active && dragOutside(c))) {
-            [[NSColor.systemOrangeColor colorWithAlphaComponent:.75] setStroke];
-            NSBezierPath *ring = [NSBezierPath
-                bezierPathWithOvalInRect:NSMakeRect(p.x * b.size.width - 5, p.y * b.size.height - 5, 10, 10)];
-            ring.lineWidth = 1.5;
-            [ring stroke];
-            continue;
-        }
-        NSColor *color = outside ? NSColor.systemOrangeColor : NSColor.systemTealColor;
-        NSRect r = NSMakeRect(p.x * b.size.width - 6, p.y * b.size.height - 6, 12, 12);
-        [[color colorWithAlphaComponent:.25] setFill];
-        [[NSBezierPath bezierPathWithOvalInRect:NSInsetRect(r, -6, -6)] fill];
-        [color setFill];
-        [[NSBezierPath bezierPathWithOvalInRect:r] fill];
-    }
-    [NSGraphicsContext restoreGraphicsState];
-    [NSColor.separatorColor setStroke];
-    [outer stroke];
-}
-@end
-
+#include "Map.h"
 #include "App.h"

@@ -3,6 +3,12 @@
 static int displayArea(Contacts c) {
     if (!c.count)
         return 0;
+    if (c.adjusting == AdjustBrightness)
+        return 7;
+    if (c.adjusting == AdjustVolume)
+        return 8;
+    if (c.controlScroll)
+        return 9;
     if (!c.edge)
         return 1;
     if (includeMotion && edgeDrag.active && dragOutside(c) && (held[0] || now() - edgeDrag.last < .15))
@@ -18,20 +24,29 @@ static int displayArea(Contacts c) {
 @interface App : NSObject <NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate> {
     NSWindow *win;
     MapView *map;
-    NSColor *activeColor, *waitingColor;
+    StatusLight *light;
+    NSPopover *options;
     NSTextField *status, *details, *numbers[4];
     NSSlider *sliders[4];
+    EdgeLayout edgeLayout;
+    NSTextField *instructions;
+    NSString *gestureHint;
+    NSButton *controlsToggle;
+    LevelHUD *levelPanel;
+    NSPopUpButton *edgePickers[SideCount], *presetButton;
+    NSMenuItem *controlsItem, *presetsItem, *edgeItems[SideCount];
     NSButton *run, *login, *motion, *grant, *locate;
     NSMenuItem *summary, *toggleItem, *loginItem, *permissionItem;
     NSStatusItem *tray;
     BOOL ready, loaded, wanted, authorized, problem;
-    double checkAt, retryAt, scanAt;
+    double checkAt, retryAt, scanAt, lastDrawnFrame;
     int64_t lastCount;
     int lastArea;
     NSUserDefaults *prefs;
 }
 @end
 @implementation App
+#include "EdgeMenu.h"
 - (NSTextField *)label:(NSString *)s rect:(NSRect)r size:(CGFloat)sz bold:(BOOL)bold {
     NSTextField *l = [NSTextField labelWithString:s];
     l.frame = r;
@@ -53,20 +68,46 @@ static int displayArea(Contacts c) {
     [self show:nil];
     return YES;
 }
+- (EdgeLayout)effectiveControls {
+    EdgeLayout result = edgeLayout;
+    result.enabled = result.enabled && filtering && includeMotion && tap && CGEventTapIsEnabled(tap);
+    return result;
+}
+- (void)feedback:(EdgeAction)action status:(LevelStatus)state value:(double)value {
+    if (![self effectiveControls].enabled)
+        return;
+    if (!levelPanel)
+        levelPanel = [LevelHUD new];
+    [levelPanel present:action status:state value:value];
+}
 - (void)update:(id)senderObj {
     double v[4];
     for (int i = 0; i < 4; i++) {
         int n = (int)round(sliders[i].doubleValue);
+        sliders[i].doubleValue = n;
         v[i] = n / 100.;
         numbers[i].stringValue = [NSString stringWithFormat:@"%d%%", n];
         if (senderObj)
             [prefs setInteger:n forKey:[NSString stringWithFormat:@"Margin%d", i]];
     }
+    EdgeLayout config = [self effectiveControls];
     os_unfair_lock_lock(&lock);
     margin = marginsFromControls(v[0], v[1], v[2], v[3]);
-    current = (Contacts){0};
+    configureLevelsLocked(config, YES);
+    // A settings change never turns an existing touch into a fresh stroke.
+    if (current.count || current.invalid) {
+        current.edge = 0;
+        current.edgeMask = 0;
+        for (int i = 0; i < current.count; i++)
+            if (inBand(current.p[i], margin)) {
+                current.edge++;
+                current.edgeMask |= 1u << i;
+            }
+    } else
+        current = (Contacts){0};
     os_unfair_lock_unlock(&lock);
-    map.needsDisplay = YES;
+    [levelPanel orderOut:nil];
+    [self refreshChoices];
 }
 - (void)syncLogin {
     SMAppServiceStatus s = SMAppService.mainAppService.status;
@@ -116,6 +157,7 @@ static int displayArea(Contacts c) {
     toggleItem.target = self;
     permissionItem = [m addItemWithTitle:@"打开授权设置…" action:@selector(permission:) keyEquivalent:@""];
     permissionItem.target = self;
+    [m addItemWithTitle:@"边缘双指调节" action:nil keyEquivalent:@""].submenu = [self edgeMenu];
     [m addItemWithTitle:@"过滤设置…" action:@selector(show:) keyEquivalent:@","].target = self;
     loginItem = [m addItemWithTitle:@"登录时自动启动" action:@selector(changeLogin:) keyEquivalent:@""];
     loginItem.target = self;
@@ -176,9 +218,9 @@ static int displayArea(Contacts c) {
         Contacts c = readContacts();
         lastArea = displayArea(c);
         state = (@[
-            @"正在过滤   ·   等待触碰", @"中间区域   ·   正常响应", @"边缘触点   ·   已忽略",
-            @"中间单指   ·   忽略边缘触点", @"三指越界   ·   拖移暂停", @"中间双指   ·   忽略边缘触点",
-            @"中间多指   ·   忽略边缘触点"
+            @"正在过滤", @"中间区域   ·   正常响应", @"边缘触点   ·   已忽略", @"中间单指   ·   忽略边缘触点",
+            @"三指越界   ·   拖移暂停", @"中间双指   ·   忽略边缘触点", @"中间多指   ·   忽略边缘触点",
+            @"正在调节亮度", @"正在调节音量", @"调节结束   ·   请抬手"
         ])[lastArea];
         message =
             [NSString stringWithFormat:
@@ -193,7 +235,20 @@ static int displayArea(Contacts c) {
     }
     status.stringValue = state;
     details.stringValue = message;
-    status.textColor = filtering ? activeColor : (wanted ? waitingColor : NSColor.labelColor);
+    light.color = filtering ? NSColor.systemGreenColor
+                            : (wanted ? NSColor.systemOrangeColor : NSColor.secondaryLabelColor);
+    light.needsDisplay = YES;
+    status.textColor = NSColor.labelColor;
+    if (!loaded || problem)
+        instructions.stringValue = message;
+    else if (needs)
+        instructions.stringValue = @"允许 iTouchCage 控制本机后，过滤会自动开始。";
+    else if (!ready && wanted)
+        instructions.stringValue = @"连接外接妙控板后自动开始过滤。";
+    else if (!wanted)
+        instructions.stringValue = @"已暂停边缘过滤和双指调节。";
+    else
+        instructions.stringValue = gestureHint;
     run.title = toggleItem.title = filtering ? @"暂停过滤" : (wanted ? @"取消等待" : @"开始过滤");
     run.enabled = toggleItem.enabled = loaded;
     locate.hidden = grant.hidden = permissionItem.hidden = !needs && !problem;
@@ -214,6 +269,10 @@ static int displayArea(Contacts c) {
         problem = !enableFilter();
         retryAt = now() + 3;
     }
+    EdgeLayout config = [self effectiveControls];
+    configureLevels(config, NO);
+    if (!config.enabled && levelPanel.visible)
+        [levelPanel orderOut:nil];
     [self render];
 }
 - (void)reveal:(id)obj {
@@ -241,6 +300,7 @@ static int displayArea(Contacts c) {
 - (void)motionChange:(id)obj {
     [prefs setBool:motion.state == NSControlStateValueOn forKey:@"FilterMotion"];
     stopFilter();
+    [self refreshChoices];
     retryAt = 0;
     [self reconcile];
 }
@@ -270,7 +330,10 @@ static int displayArea(Contacts c) {
         int area = displayArea(c);
         if (lastCount != suppressed + matched + unconfirmed || (filtering && area != lastArea))
             [self render];
-        map.needsDisplay = YES;
+        if (lastDrawnFrame != c.frameTime) {
+            lastDrawnFrame = c.frameTime;
+            map.needsDisplay = YES;
+        }
     }
 }
 #include "Window.h"

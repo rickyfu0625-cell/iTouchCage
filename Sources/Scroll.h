@@ -26,7 +26,11 @@ static BOOL suppressWheel(Contacts c, CGEventRef e, double t) {
     // Inertia belongs to the last real scroll, even when only the palm is left.
     // Check this first: a stop can coincide with the next contact.
     if (inertia) {
+        if (c.controlScroll && wheel.valid && inertia != kCGMomentumScrollPhaseEnd)
+            wheel.allowed = NO;
         BOOL pass = wheel.valid ? wheel.allowed : !(c.edge || c.clickUntil > t);
+        if (c.controlScroll && !wheel.valid)
+            pass = NO;
         if (wheel.valid) {
             wheel.last = t;
             wheel.momentum = YES;
@@ -41,6 +45,8 @@ static BOOL suppressWheel(Contacts c, CGEventRef e, double t) {
     if (start || wheel.momentum || (wheel.ended && !end))
         clearWheel();
     if (end && wheel.valid) {
+        if (c.controlScroll)
+            wheel.allowed = NO;
         // Always terminate a delivered phase. Never release a blocked gesture's
         // inertia just because all the fingers (or only the palm) have lifted.
         BOOL pass = wheel.everDelivered;
@@ -65,6 +71,10 @@ static BOOL suppressWheel(Contacts c, CGEventRef e, double t) {
         c.edge <= wheel.edge && c.count <= 1 && (phase & kCGScrollPhaseChanged))
         pass = YES;
     if (c.count >= 3 && edgeDrag.active && (held[0] || (t >= edgeDrag.last && t - edgeDrag.last < .065)))
+        pass = NO;
+    // A recognized control retains the wheel stream until the pair lifts,
+    // even if it drifts back into the usable area.
+    if (c.controlScroll)
         pass = NO;
     if (pass && c.edge && inside >= 2)
         mixedScroll++;

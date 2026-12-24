@@ -1,10 +1,7 @@
 #import <Cocoa/Cocoa.h>
-#import "Mark.h"
-static NSColor *color(double r, double g, double b) {
-    return [NSColor colorWithSRGBRed:r green:g blue:b alpha:1];
-}
-static void make(int size, NSString *file) {
-    NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:nil
+// Build each native icon size from the original artwork, in a standard colour space.
+static BOOL writeIcon(NSImage *source, int size, NSString *file) {
+    NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
                                                                     pixelsWide:size
                                                                     pixelsHigh:size
                                                                  bitsPerSample:8
@@ -15,45 +12,34 @@ static void make(int size, NSString *file) {
                                                                    bytesPerRow:0
                                                                   bitsPerPixel:0];
     [NSGraphicsContext saveGraphicsState];
-    [NSGraphicsContext setCurrentContext:[NSGraphicsContext graphicsContextWithBitmapImageRep:rep]];
-    NSAffineTransform *tf = [NSAffineTransform transform];
-    [tf scaleBy:size / 1024.];
-    [tf concat];
-    NSBezierPath *rect = [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(96, 96, 832, 832)
-                                                         xRadius:190
-                                                         yRadius:190];
-    [NSGraphicsContext saveGraphicsState];
-    NSShadow *sh = [NSShadow new];
-    sh.shadowBlurRadius = 28;
-    sh.shadowOffset = NSMakeSize(0, -14);
-    sh.shadowColor = [NSColor colorWithWhite:0 alpha:.26];
-    [sh set];
-    [rect fill];
+    NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithBitmapImageRep:rep];
+    NSGraphicsContext.currentContext.imageInterpolation = NSImageInterpolationHigh;
+    [source drawInRect:NSMakeRect(0, 0, size, size)
+              fromRect:NSZeroRect
+             operation:NSCompositingOperationCopy
+              fraction:1];
     [NSGraphicsContext restoreGraphicsState];
-    NSGradient *g = [[NSGradient alloc]
-        initWithColors:@[ color(.17, .78, .78), color(.06, .45, .63), color(.045, .19, .36) ]];
-    [g drawInBezierPath:rect angle:-60];
-    [[NSColor colorWithWhite:1 alpha:.25] setStroke];
-    rect.lineWidth = 5;
-    [rect stroke];
-    tf = [NSAffineTransform transform];
-    [tf translateXBy:192 yBy:224];
-    [tf scaleBy:32];
-    [tf concat];
-    drawMark(NSColor.whiteColor);
-    [NSGraphicsContext restoreGraphicsState];
-    if (![[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:file
-                                                                                 atomically:YES])
-        abort();
+    NSBitmapImageRep *srgb = [rep bitmapImageRepByConvertingToColorSpace:NSColorSpace.sRGBColorSpace
+                                                         renderingIntent:NSColorRenderingIntentDefault];
+    return [[srgb representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:file
+                                                                                    atomically:YES];
 }
-int main() {
+int main(int argc, char **argv) {
     @autoreleasepool {
+        if (argc != 2)
+            return 1;
+        NSImage *art = [[NSImage alloc] initWithContentsOfFile:[NSString stringWithUTF8String:argv[1]]];
+        if (!art || art.size.width != art.size.height)
+            return 2;
         for (int i = 16; i <= 512; i *= 2) {
             if (i == 64)
                 continue;
-            for (int k = 1; k <= 2; k++)
-                make(i * k, [NSString stringWithFormat:@"iTouchCage.iconset/icon_%dx%d%@.png", i, i,
-                                                       k == 1 ? @"" : @"@2x"]);
+            for (int k = 1; k <= 2; k++) {
+                NSString *path = [NSString
+                    stringWithFormat:@"iTouchCage.iconset/icon_%dx%d%@.png", i, i, k == 1 ? @"" : @"@2x"];
+                if (!writeIcon(art, i * k, path))
+                    return 3;
+            }
         }
     }
     return 0;

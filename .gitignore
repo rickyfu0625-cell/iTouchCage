@@ -13,6 +13,7 @@
 !/docs/
 /Resources/*
 !/Resources/Info.plist
+!/Resources/AppIcon.png
 /Sources/*
 !/Sources/*.h
 !/Sources/*.m
