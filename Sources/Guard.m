@@ -1,5 +1,8 @@
 #import <Cocoa/Cocoa.h>
 #import <IOKit/IOKitLib.h>
+#import <IOKit/hid/IOHIDKeys.h>
+#import <IOKit/hid/IOHIDUsageTables.h>
+#import <IOKit/usb/AppleUSBDefinitions.h>
 #import <dlfcn.h>
 #import <os/lock.h>
 #import <assert.h>
@@ -45,6 +48,42 @@ static BOOL loadAPIs(void) {
 static CFArrayRef devices;
 static _Atomic(void *) pad;
 static uint64_t target;
+
+static id deviceProperty(io_service_t s, CFStringRef key) {
+    return CFBridgingRelease(IORegistryEntryCreateCFProperty(s, key, NULL, 0));
+}
+
+// Bluetooth can publish a user-assigned name as Product. Identify the external
+// Apple hardware and its pointing-device role without reading a personal name.
+static BOOL isAppleTrackpad(io_service_t s) {
+    if (!s || !IOObjectConformsTo(s, "AppleMultitouchDevice"))
+        return NO;
+    id transport = deviceProperty(s, CFSTR(kIOHIDTransportKey));
+    BOOL bluetooth = [transport isEqual:@kIOHIDTransportBluetoothValue] ||
+                     [transport isEqual:@kIOHIDTransportBluetoothLowEnergyValue];
+    if (!bluetooth && ![transport isEqual:@kIOHIDTransportUSBValue])
+        return NO;
+    // Bluetooth can report Apple's company identifier (0x004c) or its USB vendor ID.
+    id vendor = deviceProperty(s, CFSTR(kIOHIDVendorIDKey));
+    if (![vendor isEqual:@(kIOUSBAppleVendorID)] && !(bluetooth && [vendor isEqual:@(0x004c)]))
+        return NO;
+    id pointer = deviceProperty(s, CFSTR(kIOHIDPointerAccelerationTypeKey));
+    if (pointer)
+        return [pointer isEqual:@kIOHIDTrackpadAccelerationType];
+
+    // Some services only advertise the HID digitizer / touch pad usage.
+    id usages = deviceProperty(s, CFSTR(kIOHIDDeviceUsagePairsKey));
+    if ([usages isKindOfClass:NSArray.class]) {
+        for (id usage in usages) {
+            if ([usage isKindOfClass:NSDictionary.class] &&
+                [usage[@kIOHIDDeviceUsagePageKey] isEqual:@(kHIDPage_Digitizer)] &&
+                [usage[@kIOHIDDeviceUsageKey] isEqual:@(kHIDUsage_Dig_TouchPad)])
+                return YES;
+        }
+    }
+    return NO;
+}
+
 static BOOL findPad(void) {
     devices = listDevices();
     if (!devices)
@@ -54,9 +93,9 @@ static BOOL findPad(void) {
         if (internal(d))
             continue;
         io_service_t s = service(d);
-        NSString *name = CFBridgingRelease(IORegistryEntryCreateCFProperty(s, CFSTR("Product"), NULL, 0));
-        if ([name isEqual:@"Magic Trackpad"] && IORegistryEntryGetRegistryEntryID(s, &target) == 0 &&
-            target) {
+        uint64_t entry = 0;
+        if (isAppleTrackpad(s) && IORegistryEntryGetRegistryEntryID(s, &entry) == KERN_SUCCESS && entry) {
+            target = entry;
             pad = d;
             return YES;
         }

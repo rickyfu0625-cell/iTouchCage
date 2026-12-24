@@ -22,7 +22,7 @@ Orange strips show the filtered areas. An outlined contact is excluded from the 
 
 The universal build targets macOS 13 or later on arm64 and x86_64. Hardware testing used an Apple silicon Mac and an external Magic Trackpad. The app interface is in Simplified Chinese. The download is ad hoc signed and has not been notarized by Apple. Verify the source and consult [Apple’s guide to opening apps safely](https://support.apple.com/102445) if macOS cannot verify the developer.
 
-The app filters pointer, button and scrolling events from the first recognized external Magic Trackpad. It leaves unrecognized input alone. It does not change hardware sensitivity, synthesize missing scroll gestures, or control pinch, rotation and desktop switching. Private macOS multitouch interfaces may change with system updates.
+The app filters pointer, button and scrolling events from the first recognized external Magic Trackpad. Starting with 2.7.1, it checks the connection, vendor and trackpad type, so you can keep a custom Bluetooth name. It leaves built-in trackpads, mice and unrecognized input alone. It does not change hardware sensitivity, synthesize missing scroll gestures, or control pinch, rotation and desktop switching. Private macOS multitouch interfaces may change with system updates.
 
 The app does not listen for keystrokes, capture the screen, store touch traces or send network requests. Preferences stay on the Mac. Contact and event counts live in memory. Use the menu bar to pause or quit at any time.
 
