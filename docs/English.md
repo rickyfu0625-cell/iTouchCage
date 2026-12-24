@@ -1,42 +1,102 @@
-# iTouchCage
+<div align="center">
+  <img src="icon.png" width="88" height="88" alt="">
+  <h1>iTouchCage</h1>
+  <p><strong>Edge protection for an external Magic Trackpad</strong></p>
+  <p>Rest a palm on the edge and scroll in the center. Slide two fingers along an edge to adjust brightness or volume.</p>
+  <p>
+    <a href="https://github.com/rickyfu0625-cell/iTouchCage/releases/download/v2.8.0/iTouchCage-2.8.0-macOS-universal.zip"><strong>Download 2.8.0 for Mac ↓</strong></a>
+    &nbsp; · &nbsp; <a href="https://github.com/rickyfu0625-cell/iTouchCage/releases/latest">Release notes</a>
+    &nbsp; · &nbsp; <a href="Privacy.md#privacy">Privacy</a>
+    &nbsp; · &nbsp; <a href="../README.md">简体中文</a>
+  </p>
+  <p><sub>macOS 13 or later · Apple silicon and Intel · External Magic Trackpad · Simplified Chinese interface</sub></p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="settings-dark.png">
+    <img src="settings-light.png" width="760" alt="The left 15% controls brightness and the right 15% controls volume. The top and bottom are set to 0%. Two touches appear in the center.">
+  </picture>
+</div>
 
-iTouchCage is a macOS menu bar utility for an external Magic Trackpad. If you rest your palms near the corners while typing, you can still scroll with two fingers in the center.
+## Get started
 
-**[Download the latest release](https://github.com/rickyfu0625-cell/iTouchCage/releases/latest)** · [简体中文](../README.md) · [License](../LICENSE)
+1. **Connect your Magic Trackpad.** Unzip the download and move `iTouchCage.app` to Applications. To upgrade, quit the old copy from the menu bar before replacing it in the same location.
+2. **Allow filtering.** Open the app and choose **打开授权设置…**. Grant access in System Settings under Privacy & Security only if you trust the app to control your Mac. [Apple’s guide to Accessibility access](https://support.apple.com/guide/mac-help/mh43185/mac)
+3. **Try the edges.** When the status reads **正在过滤**, slide one finger along an edge and then in the center. The preview shows both touches. Only the center movement should move the pointer. Adjust each strip to fit where your palms rest.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="settings-dark.png">
-  <img src="settings-light.png" width="760" alt="The amber left strip adjusts brightness. The blue right strip adjusts volume. Two contacts are visible in the center.">
-</picture>
+Closing the window leaves the utility running in the menu bar. Reopen the app to see settings. Choose the gear and **登录时自动启动** to launch at login.
 
-## Getting started
+> The GitHub ZIP uses an ad hoc signature and has no Developer ID signature or Apple notarization. If macOS cannot verify the developer, check the source and read [Apple’s guide to opening apps safely](https://support.apple.com/102445).
 
-1. Connect your external Magic Trackpad. Download the universal app ZIP from Releases, unzip it and move `iTouchCage.app` to Applications.
-2. Open the app and select **打开授权设置…**. Grant the app Accessibility access in System Settings only if you trust it to control your Mac. [Apple’s guide to Accessibility access](https://support.apple.com/guide/mac-help/mh43185/mac)
-3. Adjust the four sliders from 0% to 40%. A width of 0% disables both filtering and adjustments on that edge. New installations of 2.8.0 use 15% on the left and right and 0% at the top and bottom. Upgrades retain existing widths.
-4. Open the gear menu to rescan for the trackpad or set **登录时自动启动** to launch at login. Keep **同时过滤边缘的光标移动和滚动** selected for motion filtering and edge gestures. Closing the window leaves the utility running in the menu bar. Select **暂停过滤** to pause both functions or **退出 iTouchCage** to quit.
+<details>
+<summary>Verify the download</summary>
 
-## Two-finger adjustments
+Place [SHA256SUMS.txt](https://github.com/rickyfu0625-cell/iTouchCage/releases/download/v2.8.0/SHA256SUMS.txt) and the matching ZIP in the same folder. Run this command there and check for `OK`.
 
-Place both fingers together on the same edge and slide along it. On the left and right, slide up to increase and down to decrease. On the top and bottom, slide right to increase and left to decrease. The side strips include the corners. Starting in the center, using a single finger or adding a third contact prevents activation. Leaving the strip, lifting a finger or switching outputs ends the adjustment.
+```sh
+shasum -a 256 -c SHA256SUMS.txt
+```
 
-Use the four menus around the preview or **边缘双指调节** in the menu bar. Choose **亮度** for main display brightness (amber), **音量** for output volume (blue) or **仅防误触** for filtering alone (gray). **常用组合** offers presets, including volume on both the top and bottom. Assigning an adjustment to an edge with zero width sets that edge to 15%. Switching **双指调节** off keeps the widths and assignments and leaves filtering active.
+</details>
 
-An on-screen indicator briefly shows the new level or a device message. Volume changes use the default output and respect mute. Brightness uses the main display's system controls where available. When a single external main display can be identified unambiguously, the app can also use DDC/CI hardware brightness. Compatibility depends on the display, adapter and audio output.
+## Configure each edge
 
-An outlined contact is excluded from the center gesture. A resting palm at an edge can coexist with native two-finger scrolling and momentum in the center. During a three-finger drag, moving any of the three fingers out of bounds pauses the drag. Bring all three back to continue. A drag can also start after moving in from a strip.
+Use the controls around the preview or **边缘双指调节** in the menu bar. Each edge can control **亮度** (brightness, amber) or **音量** (volume, blue), or use **仅防误触** (protection only, gray). **常用组合** offers presets for pairs of edges.
 
-## Compatibility and privacy
+| Edge | Fresh install | Two-finger direction |
+| --- | --- | --- |
+| Left | 15% · Main display brightness | ↑ Increase, ↓ decrease |
+| Right | 15% · Output volume | ↑ Increase, ↓ decrease |
+| Top, near the keyboard | 0% · Normal input | When enabled, → increase, ← decrease |
+| Bottom, near you | 0% · Normal input | When enabled, → increase, ← decrease |
 
-The universal build targets macOS 13 or later on arm64 and x86_64. Hardware testing used an Apple silicon Mac and an external Magic Trackpad. The app interface is in Simplified Chinese. The download is ad hoc signed and has not been notarized by Apple. Verify the source and consult [Apple’s guide to opening apps safely](https://support.apple.com/102445) if macOS cannot verify the developer.
+Start with both fingers on the same edge. A percentage briefly appears on screen. Moving in from the center cannot trigger an adjustment. Moving off the strip, lifting either finger or adding a third contact ends it. The side strips include the corners.
 
-The app filters pointer, button and scrolling events from the first recognized external Magic Trackpad. Starting with 2.7.1, it checks the connection, vendor and trackpad type, so you can keep a custom Bluetooth name. It leaves built-in trackpads, mice and unrecognized input alone. It does not change hardware sensitivity, synthesize missing scroll gestures, or control pinch, rotation and desktop switching. Private macOS multitouch interfaces may change with system updates.
+- **Keep filtering only.** Turn off **双指调节**. Your widths and assignments are preserved.
+- **Restore normal input on an edge.** Set its width to 0%. Each slider goes up to 40%. Assigning an adjustment to a zero-width edge sets it to 15%. Upgrades retain existing widths.
+- **Pause everything.** Select **暂停过滤** to stop filtering and adjustments. Select **开始过滤** to resume.
 
-The app does not listen for keystrokes, capture the screen, store touch traces or send network requests. Preferences stay on the Mac. Contact and event counts live in memory. Use the menu bar to pause or quit at any time.
+## How gestures work
 
-## Build from source
+A protected edge blocks accidental clicks, pointer movement and page scrolling. With your palm resting on an edge, two fingers in the center can still scroll with native direction, speed and momentum.
 
-Run in a macOS graphical login session with the Xcode command-line tools installed. Tests use synthetic events, mock brightness and audio devices and an off-screen AppKit window. They do not require the trackpad or Accessibility access.
+If three-finger drag is enabled in macOS, a drag starts once all three fingers enter the center. It pauses as soon as one crosses a boundary and resumes when all three return, without lifting.
+
+The app filters the first recognized external Magic Trackpad. It leaves built-in trackpads, mice and unidentified input alone. The hardware can still sense touches anywhere. The app does not synthesize missing scroll events or take over pinch, rotation or desktop switching.
+
+## Troubleshooting
+
+<details>
+<summary>Waiting for permission after an update</summary>
+
+Check that Privacy & Security lists the installed copy. If the old entry is already enabled and the app still shows **等待系统授权**, remove that entry and add the new copy. macOS decides whether permission carries over.
+
+</details>
+
+<details>
+<summary>Trackpad connected but not detected</summary>
+
+Open the gear menu and choose **重新识别** to rescan. Custom Bluetooth names are supported. The app uses private macOS multitouch and display interfaces that may change with system updates.
+
+</details>
+
+<details>
+<summary>Filtering works, but brightness or volume does not change</summary>
+
+Check for a nonzero width and an assigned action. Enable **双指调节** in the main window and **同时过滤边缘的光标移动和滚动** in the gear menu.
+
+Brightness follows the main display. If the main display is the only external monitor and it can be identified unambiguously, the app can also try DDC/CI hardware control. Check the monitor and adapter for support. Volume follows the current output and respects mute. Lift both fingers and start again after an output change.
+
+</details>
+
+## Privacy and license
+
+Touches and counters are processed in memory. The app does not monitor global keystrokes, capture the screen, store touch histories or make network requests. [Privacy details](Privacy.md#privacy)
+
+Source is available under [PolyForm Noncommercial 1.0.0](../LICENSE). **Commercial use requires separate permission.** See the license for terms of use, modification and redistribution.
+
+<details>
+<summary>Build and test from source</summary>
+
+Run the following commands in the repository root on a Mac with Xcode command-line tools and a graphical login session.
 
 ```sh
 sh Tests/run.sh
@@ -44,10 +104,8 @@ sh Scripts/build.sh
 sh Scripts/package.sh
 ```
 
-The app, ZIP and SHA-256 file are written to `build/`. To verify a downloaded ZIP, place it beside the matching `SHA256SUMS.txt` and run `shasum -a 256 -c SHA256SUMS.txt`.
+The universal app, ZIP and checksum are written to `build/`. Tests use in-memory input, simulated brightness and audio devices and an off-screen window. They do not require a trackpad or Accessibility access. Hardware testing used an Apple silicon Mac and an external Magic Trackpad. The Intel slice was checked for architecture and signature.
 
-For personal use, run `sh Scripts/build.sh --local` with an Apple Development identity. Use `ITC_SIGN_IDENTITY` to select one if needed. The script writes to `Local/Signed/` and checks the designated requirement of an existing Apple-signed copy in `~/Applications`. Keep the same signing identity and install location for updates. macOS decides whether permission carries over and may prompt again when first switching signatures. Local signed builds are excluded from the default packaging process.
+For a personal build, run `sh Scripts/build.sh --local` with an Apple Development identity. Use `ITC_SIGN_IDENTITY` to select one if needed. The script writes to `Local/Signed/` and checks the designated requirement of an existing Apple-signed copy in `~/Applications`. Keep the same identity and install location for updates. Local signed builds are excluded from default packaging.
 
-## License
-
-Source available under [PolyForm Noncommercial 1.0.0](../LICENSE). Commercial use requires separate permission. See the license for permitted uses, modifications, redistribution and notice requirements.
+</details>
