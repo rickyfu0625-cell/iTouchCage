@@ -17,6 +17,12 @@ static void finishQuiet(void) {
         CGEventSourceSetLocalEventsSuppressionInterval(localSource, 0);
     lockedInterval = NO;
 }
+static void forgetCursor(void) {
+    finishQuiet();
+    recent = (EdgePin){0};
+    clearPin();
+    cursorOwner = NULL;
+}
 static void endRebase(void) {
     finishQuiet();
     recent = (EdgePin){0};
@@ -69,10 +75,11 @@ static BOOL anyPressed(void) {
     return NO;
 }
 static void finishEdge(uint64_t epoch) {
-    if (!epoch || !pin.pending || pin.epoch != epoch)
+    PadState *ctx = cursorOwner;
+    if (!ctx || !epoch || !pin.pending || pin.epoch != epoch)
         return;
     // A release while the user holds a physical button is handled by the up event.
-    if (!pin.three && (dropped[0] || dropped[1]) && anyPressed()) {
+    if (!pin.three && (ctx->dropped[0] || ctx->dropped[1]) && anyPressed()) {
         finishQuiet();
         return;
     }
@@ -83,8 +90,9 @@ static void finishEdge(uint64_t epoch) {
     // Another device or program moving the cursor takes priority. Always use
     // the current position, never restore a coordinate from an older stroke.
     CGPoint here;
-    if (!filtering || !includeMotion || now() - old.last > .22 || held[1] ||
-        (!old.three && (held[0] || anyPressed())) || !cursorPosition(&here) || gap(here, old.visible) > 1.5)
+    if (!filtering || !ctx->motion || now() - old.last > .22 || ctx->held[1] ||
+        (!old.three && (ctx->held[0] || anyPressed())) || !cursorPosition(&here) ||
+        gap(here, old.visible) > 1.5)
         return;
     if (wasLocked ? reassertPosition(here) : resync(here)) {
         restored++;
@@ -93,8 +101,11 @@ static void finishEdge(uint64_t epoch) {
     } else
         restoreError++;
 }
-static void recordMove(uint64_t key, CGPoint raw, double time, BOOL three) {
-    if (!key || !includeMotion) {
+static void recordMove(PadState *ctx, uint64_t key, CGPoint raw, double time, BOOL three) {
+    if (ctx != cursorOwner)
+        forgetCursor();
+    cursorOwner = ctx;
+    if (!key || !ctx->motion) {
         finishQuiet();
         clearPin();
         return;
@@ -102,8 +113,8 @@ static void recordMove(uint64_t key, CGPoint raw, double time, BOOL three) {
     CGPoint visible;
     if (!cursorPosition(&visible))
         return;
-    if (filtering && localSource && !held[1] &&
-        (three || (!held[0] && (!anyPressed() || dropped[0] || dropped[1])))) {
+    if (filtering && localSource && !ctx->held[1] &&
+        (three || (!ctx->held[0] && (!anyPressed() || ctx->dropped[0] || ctx->dropped[1])))) {
         if (!lockedInterval) {
             CGEventSourceSetLocalEventsSuppressionInterval(localSource, .068);
             lockedInterval = YES;
@@ -123,8 +134,9 @@ static void recordMove(uint64_t key, CGPoint raw, double time, BOOL three) {
             finishEdge(key);
     });
 }
-static BOOL trustedMotion(Contacts c, uint64_t from, CGEventType type, BOOL systemEvent, double t) {
-    return confirmedContinuation(from, target, includeMotion && type == kCGEventMouseMoved, systemEvent,
+static BOOL trustedMotion(PadState *ctx, Contacts c, uint64_t from, CGEventType type, BOOL systemEvent,
+                          double t) {
+    return confirmedContinuation(from, ctx->target, ctx->motion && type == kCGEventMouseMoved, systemEvent,
                                  c.count == 1 && c.edge == 1 && !c.invalid && c.movingUntil > t, c.epoch, t);
 }
 // If the very next valid event was already queued before the contact-end
@@ -161,19 +173,19 @@ static void writeDelta(CGEventRef event, CGPoint from, CGPoint to) {
     CGEventSetDoubleValueField(event, kCGMouseEventDeltaX, to.x - from.x);
     CGEventSetDoubleValueField(event, kCGMouseEventDeltaY, to.y - from.y);
 }
-static void handoff(CGEventType type, CGEventRef event, uint64_t from) {
+static void handoff(PadState *ctx, CGEventType type, CGEventRef event, uint64_t from) {
     finishQuiet();
     EdgePin prev = pin.pending ? pin : recent;
     BOOL after = !pin.pending;
     clearPin();
     recent = (EdgePin){0};
-    if (!prev.pending || !includeMotion || from != target)
+    if (ctx != cursorOwner || !prev.pending || !ctx->motion || from != ctx->target)
         return;
     if (type != kCGEventMouseMoved && !isDown(type))
         return;
     // shouldDrop has already accepted this down. Do not mistake its own newly
     // set held bit for a drag that was in progress before the gesture.
-    if ((held[0] && type != kCGEventLeftMouseDown) || (held[1] && type != kCGEventRightMouseDown))
+    if ((ctx->held[0] && type != kCGEventLeftMouseDown) || (ctx->held[1] && type != kCGEventRightMouseDown))
         return;
     double time = now();
     if ((after && time - syncTime > 4) || (!after && time - prev.last > .22))

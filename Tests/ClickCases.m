@@ -21,10 +21,12 @@ static bool fakePressed(CGEventSourceStateID unused, CGMouseButton button) { ret
 #define main dormantMain
 #include "Guard.m"
 #undef main
+static PadState *const fixturePad = &pads[ExternalPad];
 int main() {
     @autoreleasepool {
-        target = 101;
-        includeMotion = filtering = YES;
+        fixturePad->margin = marginsFromControls(.20, .20, 0, 0);
+        fixturePad->target = 101;
+        fixturePad->motion = filtering = YES;
         startRebase();
         assert(localSource);
         CGRect bounds = CGDisplayBounds(CGMainDisplayID());
@@ -50,7 +52,7 @@ int main() {
                         Contacts fresh = {.count = 1};
                         CGEventRef move =
                             CGEventCreateMouseEvent(NULL, kCGEventMouseMoved, raw, kCGMouseButtonLeft);
-                        assert(!route(kCGEventMouseMoved, move, target, now(), c));
+                        assert(!route(fixturePad, kCGEventMouseMoved, move, fixturePad->target, now(), c));
                         assert(pin.pending && lockedInterval && warps == 3 && !gap(pointer, live));
                         warps = 0;
                         CFRelease(move);
@@ -65,20 +67,21 @@ int main() {
                         }
                         CGPoint proposed = (mode == 2 || mode == 3) ? live : raw;
                         CGEventRef click = CGEventCreateMouseEvent(NULL, down, proposed, b);
-                        uint64_t src = (mode >= 4) ? target + 1 : target;
+                        uint64_t src = (mode >= 4) ? fixturePad->target + 1 : fixturePad->target;
                         CGEventSetTimestamp(click, (uint64_t)((now() - 0.015) * 1e9));
-                        assert(route(down, click, src, now(), fresh) == click);
+                        assert(route(fixturePad, down, click, src, now(), fresh) == click);
                         if (mode >= 4)
                             assert(!warps && gap(CGEventGetLocation(click), raw) < .01);
                         else {
                             assert(warps >= 1 && gap(pointer, live) < .01 &&
                                    gap(CGEventGetLocation(click), live) < .01);
-                            assert(held[sign]);
+                            assert(fixturePad->held[sign]);
                         }
                         CGEventSetType(click, up);
-                        assert(route(up, click, src, now(), fresh) == click);
+                        assert(route(fixturePad, up, click, src, now(), fresh) == click);
                         CFRelease(click);
-                        assert(!held[0] && !held[1] && !dropped[0] && !dropped[1]);
+                        assert(!fixturePad->held[0] && !fixturePad->held[1] && !fixturePad->dropped[0] &&
+                               !fixturePad->dropped[1]);
                         assert(!lockedInterval);
                         cases++;
                     }

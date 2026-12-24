@@ -1,143 +1,255 @@
-// The window and menu operate on the same layout. A disabled master switch
-// retains every individual assignment, and never changes the guard widths.
-- (void)addPresetsTo:(NSMenu *)menu {
-    menu.autoenablesItems = NO;
-    for (int i = 0; i < presetCount; i++) {
-        if (i == 2)
-            [menu addItem:NSMenuItem.separatorItem];
-        NSMenuItem *item = [menu addItemWithTitle:presetName(presets[i])
-                                           action:@selector(applyPreset:)
-                                    keyEquivalent:@""];
-        item.target = self;
-        item.tag = i;
-    }
-    [menu addItem:NSMenuItem.separatorItem];
-    NSMenuItem *off = [menu addItemWithTitle:@"关闭调节，保留防误触"
-                                      action:@selector(disableControls:)
-                               keyEquivalent:@""];
-    off.target = self;
-    [menu addItem:NSMenuItem.separatorItem];
-    [menu addItemWithTitle:@"组合会将所选边的 0% 宽度设为 15%" action:nil keyEquivalent:@""].enabled = NO;
+// Every command carries its device, including quick edits from the menu bar.
+// Neither opening another tab nor changing a menu's check marks changes routing.
+- (NSMenuItem *)addItem:(NSMenu *)menu
+                  title:(NSString *)title
+               selector:(SEL)action
+                   kind:(PadKind)kind
+                    tag:(NSInteger)tag {
+    NSMenuItem *item = [menu addItemWithTitle:title action:action keyEquivalent:@""];
+    item.target = self;
+    item.representedObject = @(kind);
+    item.tag = tag;
+    item.enabled = action != NULL;
+    return item;
 }
-- (NSMenu *)edgeMenu {
-    NSMenu *menu = [NSMenu new];
-    menu.autoenablesItems = NO;
-    controlsItem = [menu addItemWithTitle:@"启用双指调节"
-                                   action:@selector(toggleControls:)
-                            keyEquivalent:@""];
-    controlsItem.target = self;
-    [menu addItem:NSMenuItem.separatorItem];
-    for (int i = 0; i < SideCount; i++) {
-        NSMenuItem *parent = [menu addItemWithTitle:sideName(i) action:nil keyEquivalent:@""];
-        edgeItems[i] = parent;
-        parent.submenu = [[NSMenu alloc] initWithTitle:sideName(i)];
-        parent.submenu.autoenablesItems = NO;
-        for (int k = 0; k < ActionCount; k++) {
-            NSMenuItem *item = [parent.submenu addItemWithTitle:actionName(k)
-                                                         action:@selector(selectEdgeItem:)
-                                                  keyEquivalent:@""];
-            item.image = symbolImage(actionSymbol(k), 13, nil);
-            item.target = self;
-            item.tag = i * ActionCount + k;
-        }
+- (void)savePad:(PadKind)kind {
+    saveOptions(prefs, kind, configs[kind]);
+    if (started) {
+        retryAt = 0;
+        [self reconcile];
+    } else {
+        applyPadOptions(&pads[kind], configs[kind], NO);
     }
-    [menu addItem:NSMenuItem.separatorItem];
-    presetsItem = [menu addItemWithTitle:@"常用组合" action:nil keyEquivalent:@""];
-    presetsItem.submenu = [NSMenu new];
-    [self addPresetsTo:presetsItem.submenu];
-    NSMenuItem *settings = [menu addItemWithTitle:@"自定义边缘与宽度…"
-                                           action:@selector(show:)
-                                    keyEquivalent:@""];
-    settings.target = self;
-    [self refreshChoices];
-    return menu;
-}
-- (void)refreshChoices {
-    BOOL supports = motion.state == NSControlStateValueOn;
-    BOOL on = supports && edgeLayout.enabled;
-    controlsToggle.enabled = controlsItem.enabled = supports;
-    controlsToggle.state = controlsItem.state = on ? NSControlStateValueOn : NSControlStateValueOff;
-    presetButton.enabled = presetsItem.enabled = supports;
-    for (int i = 0; i < SideCount; i++) {
-        EdgeAction a = edgeLayout.actions[i];
-        [edgePickers[i] selectItemAtIndex:a];
-        edgePickers[i].enabled = edgeItems[i].enabled = supports;
-        ((WidthCell *)sliders[i].cell).tint = on ? a : ProtectOnly;
-        sliders[i].needsDisplay = YES;
-        edgePickers[i].needsDisplay = YES;
-        int width = (int)round(sliders[i].doubleValue);
-        ((ActionPicker *)edgePickers[i]).dormant = !on || !width;
-        NSString *suffix = width ? [NSString stringWithFormat:@"%d%%", width] : @"0%";
-        edgeItems[i].title =
-            [NSString stringWithFormat:@"%@    %@    %@", sideName(i), actionName(a), suffix];
-        edgeItems[i].image = symbolImage(actionSymbol(a), 13, nil);
-        for (NSMenuItem *it in edgeItems[i].submenu.itemArray)
-            it.state = (it.tag % ActionCount == a) ? NSControlStateValueOn : NSControlStateValueOff;
-        edgePickers[i].toolTip = [NSString
-            stringWithFormat:@"%@。%@", i < 2 ? @"双指上滑增加，下滑减少" : @"双指右滑增加，左滑减少",
-                             !width ? @"选择调节功能后，宽度将设为 15%"
-                                    : (!on ? @"选择亮度或音量会开启双指调节"
-                                           : @"选择「仅防误触」可关闭这条边的调节")];
-    }
-    BOOL any = NO, guards = NO;
-    for (int i = 0; i < SideCount; i++) {
-        guards |= sliders[i].doubleValue > 0;
-        any |= edgeLayout.actions[i] != ProtectOnly && sliders[i].doubleValue > 0;
-    }
-    if (!guards)
-        gestureHint = @"四边宽度均为 0%，调大宽度可开启防误触。";
-    else if (!supports)
-        gestureHint = @"请在齿轮设置中启用光标移动和滚动过滤。";
-    else if (!on || !any)
-        gestureHint = @"仅防误触，中间区域正常响应";
-    else
-        gestureHint = @"双指沿边滑动，上滑或右滑增加";
-    instructions.stringValue = gestureHint;
-    EdgeLayout shown = edgeLayout;
-    shown.enabled = on;
-    map.edgeLayout = shown;
-    map.needsDisplay = YES;
-}
-- (void)saveChoices {
-    [prefs setBool:edgeLayout.enabled forKey:@"EdgeControls"];
-    for (int i = 0; i < SideCount; i++)
-        [prefs setInteger:edgeLayout.actions[i] forKey:actionKey(i)];
-    [self update:self];
+    if (kind == selected)
+        [self refreshChoices];
     [self render];
 }
-- (void)toggleControls:(id)sender {
-    edgeLayout.enabled =
-        sender == controlsToggle ? controlsToggle.state == NSControlStateValueOn : !edgeLayout.enabled;
-    [self saveChoices];
-}
-- (void)disableControls:(id)sender {
-    edgeLayout.enabled = NO;
-    [self saveChoices];
-}
-- (void)setEdge:(int)i action:(EdgeAction)a {
-    if (i < 0 || i >= SideCount || a < ProtectOnly || a >= ActionCount)
+- (void)setMode:(NSInteger)mode kind:(PadKind)kind {
+    if (mode < 0 || mode > 2)
         return;
-    edgeLayout.actions[i] = a;
-    if (a != ProtectOnly) {
-        edgeLayout.enabled = YES;
-        if (sliders[i].doubleValue < .5)
-            sliders[i].doubleValue = 15;
+    EdgeLayout *layout = &configs[kind].layout;
+    layout->enabled = mode != 0;
+    if (mode)
+        layout->single = mode == 1;
+    [self savePad:kind];
+}
+- (void)chooseMode:(NSMenuItem *)sender {
+    [self setMode:sender.tag kind:[sender.representedObject intValue]];
+}
+- (void)setEdge:(int)i action:(EdgeAction)action kind:(PadKind)kind {
+    if (i < 0 || i >= SideCount || action < 0 || action >= ActionCount)
+        return;
+    PadOptions *p = &configs[kind];
+    p->layout.actions[i] = action;
+    if (action != ProtectOnly) {
+        p->layout.enabled = YES;
+        if (!p->width[i])
+            p->width[i] = 15;
     }
-    [self saveChoices];
+    [self savePad:kind];
 }
-- (void)selectEdgeItem:(NSMenuItem *)item {
-    [self setEdge:(int)item.tag / ActionCount action:(EdgeAction)(item.tag % ActionCount)];
+- (void)chooseEdge:(NSMenuItem *)sender {
+    [self setEdge:(int)sender.tag / ActionCount
+           action:(EdgeAction)(sender.tag % ActionCount)
+             kind:[sender.representedObject intValue]];
 }
-- (void)chooseAction:(NSPopUpButton *)sender {
-    [self setEdge:(int)sender.tag action:(EdgeAction)sender.indexOfSelectedItem];
-}
-- (void)applyPreset:(NSMenuItem *)item {
-    if (item.tag < 0 || item.tag >= presetCount)
+- (void)applyPreset:(NSMenuItem *)sender {
+    if (sender.tag < 0 || sender.tag >= presetCount)
         return;
-    EdgePreset p = presets[item.tag];
-    edgeLayout = presetLayout(p);
-    for (int i = 0; i < SideCount; i++)
-        if (edgeLayout.actions[i] != ProtectOnly && sliders[i].doubleValue < .5)
-            sliders[i].doubleValue = 15;
-    [self saveChoices];
+    PadKind kind = [sender.representedObject intValue];
+    PadOptions *p = &configs[kind];
+    EdgeLayout layout = presetLayout(presets[sender.tag]);
+    p->layout.enabled = YES;
+    for (int i = 0; i < SideCount; i++) {
+        p->layout.actions[i] = layout.actions[i];
+        if (layout.actions[i] != ProtectOnly && !p->width[i])
+            p->width[i] = 15;
+    }
+    [self savePad:kind];
+}
+- (void)flipPad:(NSMenuItem *)sender {
+    PadKind kind = [sender.representedObject intValue];
+    configs[kind].enabled = !configs[kind].enabled;
+    [self savePad:kind];
+}
+- (void)togglePad:(NSButton *)sender {
+    configs[selected].enabled = sender.state == NSControlStateValueOn;
+    [self savePad:selected];
+}
+- (void)toggleMotion:(NSMenuItem *)sender {
+    PadKind kind = [sender.representedObject intValue];
+    configs[kind].motion = !configs[kind].motion;
+    [self savePad:kind];
+}
+- (void)toggleHaptics:(NSMenuItem *)sender {
+    PadKind kind = [sender.representedObject intValue];
+    configs[kind].layout.haptics = !configs[kind].layout.haptics;
+    [self savePad:kind];
+}
+- (void)showBoard:(NSMenuItem *)sender {
+    [self selectPad:[sender.representedObject intValue]];
+    [self show:nil];
+}
+- (NSMenu *)deviceMenu:(PadKind)kind quick:(BOOL)quick {
+    PadOptions p = configs[kind];
+    NSMenu *menu = [NSMenu new];
+    menu.autoenablesItems = NO;
+    if (quick) {
+        [self addItem:menu title:@"启用过滤" selector:@selector(flipPad:) kind:kind tag:0].state = p.enabled;
+        [menu addItem:NSMenuItem.separatorItem];
+        NSArray *modes = @[ @"仅防误触", @"单指调节", @"双指调节" ];
+        for (NSInteger i = 0; i < 3; i++) {
+            NSMenuItem *choice = [self addItem:menu
+                                         title:modes[i]
+                                      selector:@selector(chooseMode:)
+                                          kind:kind
+                                           tag:i];
+            choice.state = (p.layout.enabled ? (p.layout.single ? 1 : 2) : 0) == i;
+            choice.enabled = p.motion;
+        }
+        [menu addItem:NSMenuItem.separatorItem];
+        for (int i = 0; i < SideCount; i++) {
+            EdgeAction a = p.layout.actions[i];
+            NSString *desc =
+                p.width[i] ? actionName(p.motion && p.layout.enabled ? a : ProtectOnly) : @"正常响应";
+            NSString *title = [NSString stringWithFormat:@"%@    %@    %d%%", sideName(i), desc, p.width[i]];
+            NSMenuItem *parent = [menu addItemWithTitle:title action:nil keyEquivalent:@""];
+            parent.submenu = [NSMenu new];
+            parent.submenu.autoenablesItems = NO;
+            parent.enabled = p.motion;
+            for (int k = 0; k < ActionCount; k++) {
+                NSMenuItem *item = [self addItem:parent.submenu
+                                           title:actionName(k)
+                                        selector:@selector(chooseEdge:)
+                                            kind:kind
+                                             tag:i * ActionCount + k];
+                item.image = symbolImage(actionSymbol(k), 13, nil);
+                item.state = a == k;
+            }
+        }
+    } else {
+        [self addItem:menu title:padName(kind) selector:NULL kind:kind tag:0];
+    }
+    NSMenuItem *presetsRoot = [menu addItemWithTitle:@"常用组合" action:nil keyEquivalent:@""];
+    NSMenu *list = [NSMenu new];
+    list.autoenablesItems = NO;
+    presetsRoot.submenu = list;
+    presetsRoot.enabled = p.motion;
+    for (int i = 0; i < presetCount; i++) {
+        if (i == 2)
+            [list addItem:NSMenuItem.separatorItem];
+        [self addItem:list title:presetName(presets[i]) selector:@selector(applyPreset:) kind:kind tag:i];
+    }
+    [list addItem:NSMenuItem.separatorItem];
+    [self addItem:list title:@"调节边宽度为 0% 时自动设为 15%" selector:NULL kind:kind tag:0];
+    [menu addItem:NSMenuItem.separatorItem];
+    [self addItem:menu title:@"调节时提供触感反馈" selector:@selector(toggleHaptics:) kind:kind tag:0].state =
+        p.layout.haptics;
+    [self addItem:menu title:@"过滤边缘移动和滚动" selector:@selector(toggleMotion:) kind:kind tag:0].state =
+        p.motion;
+    if (quick) {
+        [menu addItem:NSMenuItem.separatorItem];
+        [self addItem:menu title:@"自定义边缘与宽度…" selector:@selector(showBoard:) kind:kind tag:0];
+    }
+    return menu;
+}
+- (void)refreshEditor {
+    if (editingSide < 0 || editingSide >= SideCount)
+        return;
+    int i = editingSide;
+    PadOptions p = configs[selected];
+    int width = p.width[i];
+    EdgeAction a = p.layout.actions[i];
+    editorHeading.stringValue = sideName(i);
+    functions.index = a;
+    BOOL editingActions = p.layout.enabled && p.motion;
+    functions.hidden = !editingActions;
+    CGFloat y = editingActions ? 163 : 114;
+    editorHeading.frame = NSMakeRect(19, y, 170, 23);
+    closeEditor.frame = NSMakeRect(232, y - 2, 30, 28);
+    editor.contentSize = NSMakeSize(280, y + 39);
+    widthValue.stringValue = [NSString stringWithFormat:@"%d%%", width];
+    if (widthSlider.integerValue != width)
+        widthSlider.integerValue = width;
+    ((WidthCell *)widthSlider.cell).tint = editingActions ? a : ProtectOnly;
+    [widthSlider setAccessibilityLabel:[sideName(i) stringByAppendingString:@"防误触宽度"]];
+    [widthSlider setAccessibilityValueDescription:widthValue.stringValue];
+    widthSlider.needsDisplay = YES;
+    if (!width)
+        editorDetail.stringValue =
+            editingActions ? @"选亮度或音量后，宽度自动设为 15%" : @"宽度为 0% 时正常响应";
+    else if (!p.enabled || !wanted)
+        editorDetail.stringValue = @"恢复过滤后生效";
+    else if (!editingActions && a && p.motion)
+        editorDetail.stringValue = [@"切回单指或双指后可调" stringByAppendingString:actionName(a)];
+    else if (!editingActions || a == ProtectOnly)
+        editorDetail.stringValue = @"只过滤这条边的误触";
+    else
+        editorDetail.stringValue = i < 2 ? @"上滑增加，下滑减少" : @"右滑增加，左滑减少";
+}
+- (void)editWidth:(NSSlider *)sender {
+    if (editingSide < 0 || editingSide >= SideCount)
+        return;
+    int n = (int)lround(sender.doubleValue);
+    sender.doubleValue = n;
+    if (configs[selected].width[editingSide] == n)
+        return;
+    configs[selected].width[editingSide] = n;
+    [self savePad:selected];
+}
+- (void)refreshChoices {
+    PadOptions p = configs[selected];
+    deviceBar.index = selected == BuiltInPad ? 0 : 1;
+    for (int i = 0; i < PadCount; i++) {
+        SegmentChoice *b = deviceBar.buttons[i == BuiltInPad ? 0 : 1];
+        b.off = !configs[i].enabled;
+        b.needsDisplay = YES;
+        [b setAccessibilityLabel:[padName(i) stringByAppendingString:b.off ? @"，过滤已关" : @"，过滤已开"]];
+    }
+    deviceLabel.stringValue = selected == BuiltInPad ? @"内置过滤" : @"外接过滤";
+    padSwitch.state = p.enabled;
+    padSwitch.needsDisplay = YES;
+    [padSwitch setAccessibilityLabel:deviceLabel.stringValue];
+    EdgeLayout layout = p.layout;
+    layout.enabled &= p.motion;
+    modeBar.index = layout.enabled ? (layout.single ? 1 : 2) : 0;
+    for (NSButton *b in modeBar.buttons)
+        b.enabled = p.motion;
+    BOOL configured = NO, hasWidth = NO;
+    for (int i = 0; i < SideCount; i++) {
+        EdgeAction a = layout.enabled ? layout.actions[i] : ProtectOnly;
+        EdgeCaption *c = captions[i];
+        c.assignment = a;
+        c.percent = p.width[i];
+        c.needsDisplay = YES;
+        NSString *desc = p.width[i] ? actionName(a) : @"正常响应";
+        [c setAccessibilityLabel:[NSString
+                                     stringWithFormat:@"%@ %@ %d%%，编辑", sideName(i), desc, p.width[i]]];
+        hasWidth |= p.width[i] != 0;
+        configured |= p.width[i] && a;
+    }
+    if (!p.enabled)
+        gestureHint = [NSString stringWithFormat:@"已保留%@的设置", padName(selected)];
+    else if (!hasWidth)
+        gestureHint = @"四条边均为 0%，正常响应";
+    else if (!p.motion)
+        gestureHint = @"在更多菜单中开启「过滤边缘移动和滚动」后可调节";
+    else if (!configured)
+        gestureHint = @"仅防误触，中间区域正常响应";
+    else
+        gestureHint = layout.single ? @"从边缘起滑，轻碰不触发" : @"两指需从同一条边起滑";
+    map.kind = selected;
+    map.edgeLayout = layout;
+    map.needsDisplay = YES;
+    [self refreshEditor];
+}
+- (void)selectPad:(PadKind)kind {
+    if (kind < 0 || kind >= PadCount)
+        return;
+    [self dismissEditor:nil];
+    selected = kind;
+    [prefs setInteger:kind forKey:@"EditingPad"];
+    lastDrawnFrame = -1;
+    [self refreshChoices];
+    [self render];
 }

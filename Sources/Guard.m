@@ -6,6 +6,7 @@
 #import <dlfcn.h>
 #import <os/lock.h>
 #import <assert.h>
+#include "EdgeSettings.h"
 
 typedef struct {
     int frame;
@@ -45,19 +46,13 @@ static BOOL loadAPIs(void) {
     sender = dlsym(RTLD_DEFAULT, "IOHIDEventGetSenderID");
     return copyHID && sender;
 }
-static CFArrayRef devices;
-static _Atomic(void *) pad;
-static uint64_t target;
-
 static id deviceProperty(io_service_t s, CFStringRef key) {
     return CFBridgingRelease(IORegistryEntryCreateCFProperty(s, key, NULL, 0));
 }
 
 // Bluetooth can publish a user-assigned name as Product. Identify the external
 // Apple hardware and its pointing-device role without reading a personal name.
-static BOOL isAppleTrackpad(io_service_t s) {
-    if (!s || !IOObjectConformsTo(s, "AppleMultitouchDevice"))
-        return NO;
+static BOOL externalTransport(io_service_t s) {
     id transport = deviceProperty(s, CFSTR(kIOHIDTransportKey));
     BOOL bluetooth = [transport isEqual:@kIOHIDTransportBluetoothValue] ||
                      [transport isEqual:@kIOHIDTransportBluetoothLowEnergyValue];
@@ -67,6 +62,15 @@ static BOOL isAppleTrackpad(io_service_t s) {
     id vendor = deviceProperty(s, CFSTR(kIOHIDVendorIDKey));
     if (![vendor isEqual:@(kIOUSBAppleVendorID)] && !(bluetooth && [vendor isEqual:@(0x004c)]))
         return NO;
+    return YES;
+}
+static BOOL isTrackpad(io_service_t s, PadKind kind) {
+    if (!s || !IOObjectConformsTo(s, "AppleMultitouchDevice"))
+        return NO;
+    if (kind == ExternalPad && !externalTransport(s))
+        return NO;
+    // Some built-in pads use FIFO and vendor 0. Require the trackpad role,
+    // even on an internal multitouch device (a Touch Bar is not a pad).
     id pointer = deviceProperty(s, CFSTR(kIOHIDPointerAccelerationTypeKey));
     if (pointer)
         return [pointer isEqual:@kIOHIDTrackpadAccelerationType];
@@ -84,26 +88,7 @@ static BOOL isAppleTrackpad(io_service_t s) {
     return NO;
 }
 
-static BOOL findPad(void) {
-    devices = listDevices();
-    if (!devices)
-        return NO;
-    for (int i = 0; i < CFArrayGetCount(devices); i++) {
-        void *d = (void *)CFArrayGetValueAtIndex(devices, i);
-        if (internal(d))
-            continue;
-        io_service_t s = service(d);
-        uint64_t entry = 0;
-        if (isAppleTrackpad(s) && IORegistryEntryGetRegistryEntryID(s, &entry) == KERN_SUCCESS && entry) {
-            target = entry;
-            pad = d;
-            return YES;
-        }
-    }
-    return NO;
-}
-#include "Cursor.h"
-#include "EdgeSettings.h"
+static double gap(CGPoint a, CGPoint b) { return hypot(a.x - b.x, a.y - b.y); }
 typedef struct {
     double left, right, bottom, top;
 } Margins;
@@ -128,8 +113,6 @@ typedef struct {
     EdgeAction adjusting;
 } Contacts;
 static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
-static Contacts current;
-static Margins margin = {.20, .20, 0, 0};
 static double now(void) { return NSProcessInfo.processInfo.systemUptime; }
 // Sliders run left, right, top, bottom. Touch coordinates start at
 // the lower left, so keep the translation in one place.
@@ -144,18 +127,27 @@ static BOOL inBand(CGPoint p, Margins m) {
 }
 #include "Bands.h"
 #include "EdgeGesture.h"
+#include "PadState.h"
+#include "Cursor.h"
 #include "LevelDevice.h"
 #include "LevelWorker.h"
 // Classify this frame only. Preserve accepted button pairs in shouldDrop.
 static int frame(void *device, Touch *t, int count, double stamp, int index) {
-    if (!device || device != pad)
+    PadState *ctx = NULL;
+    if (device) {
+        for (int i = 0; i < PadCount; i++)
+            if (pads[i].device == device)
+                ctx = &pads[i];
+    }
+    if (!ctx)
         return 0;
     double time = now();
     os_unfair_lock_lock(&lock);
-    if (device != pad) {
+    if (device != ctx->device) {
         os_unfair_lock_unlock(&lock);
         return 0;
     }
+    const Contacts *prev = &ctx->contacts;
     Contacts next = {.frameTime = time};
     if (count > 16 || count < 0 || (count && !t))
         next.invalid = YES;
@@ -168,34 +160,41 @@ static int frame(void *device, Touch *t, int count, double stamp, int index) {
                 next.invalid = YES;
                 break;
             }
-            markContact(&next, &current, t[i].ident, p, time);
+            markContact(&next, prev, t[i].ident, p, time, ctx->margin);
         }
     if (!next.invalid && next.count) {
         // This is a potential boundary for a drag, not a gesture classification.
         next.edgeTriple = next.count >= 3 && interior(next) < 3;
-        classifyPress(&next, &current, time);
+        classifyPress(&next, prev, time);
         if (next.edge == next.count || next.edgeTriple)
             next.until = time + .15;
     } else if (!next.invalid) {
         // macOS can emit a tap after the last touch frame.
-        next.clickUntil = (current.count && current.clickUntil > time) ? time + .13 : current.clickUntil;
-        next.until = (current.count && current.until > time) ? time + .08 : current.until;
+        next.clickUntil = (prev->count && prev->clickUntil > time) ? time + .13 : prev->clickUntil;
+        next.until = (prev->count && prev->until > time) ? time + .08 : prev->until;
     }
     uint64_t ending = 0;
     if (next.count && next.until > time) {
-        BOOL same = current.count && current.epoch && current.until > time;
-        next.epoch = same ? current.epoch : ++nextEpoch;
-        if (same && current.count == 1 && next.count == 1 && current.ident == next.ident) {
-            next.movingUntil = gap(current.p[0], next.p[0]) > .00012 ? time + .028 : current.movingUntil;
+        BOOL same = prev->count && prev->epoch && prev->until > time;
+        next.epoch = same ? prev->epoch : ++nextEpoch;
+        if (same && prev->count == 1 && next.count == 1 && prev->ident == next.ident) {
+            next.movingUntil = gap(prev->p[0], next.p[0]) > .00012 ? time + .028 : prev->movingUntil;
         }
     } else {
-        if (current.count && current.epoch)
-            ending = current.epoch;
+        if (prev->count && prev->epoch)
+            ending = prev->epoch;
         if (!next.count && next.until > time)
-            next.epoch = current.epoch;
+            next.epoch = prev->epoch;
     }
-    observeControlsLocked(&next);
-    current = next;
+    for (int i = 0; i < next.count; i++) {
+        int prior = contactIndex(prev, next.ids[i]);
+        if (prior < 0 || gap(prev->p[prior], next.p[i]) > .002) {
+            ctx->lastMovement = time;
+            break;
+        }
+    }
+    observeControlsLocked(ctx, &next);
+    ctx->contacts = next;
     os_unfair_lock_unlock(&lock);
     if (ending)
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -203,15 +202,8 @@ static int frame(void *device, Touch *t, int count, double stamp, int index) {
         });
     return 0;
 }
-static Contacts readContacts(void) {
-    os_unfair_lock_lock(&lock);
-    Contacts c = current;
-    os_unfair_lock_unlock(&lock);
-    return c;
-}
 static CFMachPortRef tap;
 static CFRunLoopSourceRef source;
-static BOOL filtering, failed, includeMotion;
 static int64_t suppressed, matched, unconfirmed, blockedDown, blockedMove, blockedScroll;
 static BOOL isDown(CGEventType type) {
     return type == kCGEventLeftMouseDown || type == kCGEventRightMouseDown;
@@ -228,77 +220,79 @@ static BOOL blockFor(Contacts c, CGEventType type, double time) {
     return c.until > time;
 }
 
-static BOOL dropped[2], held[2];
-static BOOL shouldDrop(CGEventType type, uint64_t from, BOOL block) {
-    if (!target || from != target)
+static BOOL shouldDrop(PadState *ctx, CGEventType type, uint64_t from, BOOL block) {
+    if (!ctx->target || from != ctx->target)
         return NO;
-    if (!includeMotion && (type == kCGEventMouseMoved || type == kCGEventScrollWheel))
+    if (!ctx->motion && (type == kCGEventMouseMoved || type == kCGEventScrollWheel))
         return NO;
     int b =
         type == kCGEventRightMouseDown || type == kCGEventRightMouseUp || type == kCGEventRightMouseDragged;
     if (type == kCGEventLeftMouseDown || type == kCGEventRightMouseDown) {
-        held[b] = !block;
-        return dropped[b] = block;
+        ctx->held[b] = !block;
+        return ctx->dropped[b] = block;
     }
     if (type == kCGEventLeftMouseUp || type == kCGEventRightMouseUp) {
-        BOOL skip = dropped[b];
-        dropped[b] = held[b] = NO;
+        BOOL skip = ctx->dropped[b];
+        ctx->dropped[b] = ctx->held[b] = NO;
         return skip;
     }
     if (type == kCGEventLeftMouseDragged || type == kCGEventRightMouseDragged)
-        return dropped[b];
-    return block && !held[0] && !held[1];
+        return ctx->dropped[b];
+    return block && !ctx->held[0] && !ctx->held[1];
 }
 #include "PinMotion.h"
 #include "ThreeFinger.h"
 #include "Scroll.h"
-static CGEventRef route(CGEventType type, CGEventRef event, uint64_t from, double time, Contacts c) {
+static CGEventRef route(PadState *ctx, CGEventType type, CGEventRef event, uint64_t from, double time,
+                        Contacts c) {
     BOOL block = blockFor(c, type, time);
-    BOOL inferred = trustedMotion(c, from, type,
+    BOOL inferred = trustedMotion(ctx, c, from, type,
                                   CGEventGetIntegerValueField(event, kCGEventSourceUnixProcessID) == 0, time);
     CGEventRef chosen = NULL;
-    if (routeThree(type, event, &from, time, c, block, &chosen))
+    if (routeThree(ctx, type, event, &from, time, c, block, &chosen))
         return chosen;
     if (inferred) {
-        from = target;
+        from = ctx->target;
         correlated++;
     }
-    if (from == target)
+    if (from == ctx->target)
         matched++;
     else if (block && !from)
         unconfirmed++;
-    if (from == target && type == kCGEventMouseMoved && (held[0] || held[1] || dropped[0] || dropped[1]) &&
-        !(edgeDrag.active && c.count >= 3) && !anyPressed()) {
-        disarmDrag();
+    if (from == ctx->target && type == kCGEventMouseMoved &&
+        (ctx->held[0] || ctx->held[1] || ctx->dropped[0] || ctx->dropped[1]) &&
+        !(ctx->drag.active && c.count >= 3) && !anyPressed()) {
+        disarmDrag(ctx);
         // Recover if macOS reassigned the up event between devices.
-        memset(held, 0, sizeof held);
-        memset(dropped, 0, sizeof dropped);
+        memset(ctx->held, 0, sizeof ctx->held);
+        memset(ctx->dropped, 0, sizeof ctx->dropped);
     }
-    if (type == kCGEventScrollWheel && target && from == target && includeMotion) {
-        if (!suppressWheel(c, event, time))
+    if (type == kCGEventScrollWheel && ctx->target && from == ctx->target && ctx->motion) {
+        if (!suppressWheel(ctx, c, event, time))
             return event;
         blockedScroll++;
         suppressed++;
         return NULL;
     }
-    BOOL groupedMove =
-        type == kCGEventMouseMoved && edgeDrag.active && dragOutside(c) && from == target && includeMotion;
-    BOOL skip = groupedMove || shouldDrop(type, from, block);
+    BOOL groupedMove = type == kCGEventMouseMoved && ctx->drag.active && dragOutside(ctx, c) &&
+                       from == ctx->target && ctx->motion;
+    BOOL skip = groupedMove || shouldDrop(ctx, type, from, block);
     if (!skip && type != kCGEventScrollWheel)
-        handoff(type, event, from);
+        handoff(ctx, type, event, from);
     if (skip) {
         suppressed++;
         if (isDown(type))
             blockedDown++;
         else if (type == kCGEventMouseMoved) {
             blockedMove++;
-            recordMove(c.epoch, CGEventGetLocation(event), time, groupedMove);
-        } else if ((type == kCGEventLeftMouseDragged || type == kCGEventRightMouseDragged) && includeMotion) {
+            recordMove(ctx, c.epoch, CGEventGetLocation(event), time, groupedMove);
+        } else if ((type == kCGEventLeftMouseDragged || type == kCGEventRightMouseDragged) && ctx->motion) {
             // A rejected drag can continue outside the strip. Keep the pair
             // blocked until its up event and discard any accumulated travel.
             blockedMove++;
-            recordMove(c.epoch ?: UINT64_MAX, CGEventGetLocation(event), time, NO);
-        } else if (pin.pending && (type == kCGEventLeftMouseUp || type == kCGEventRightMouseUp)) {
+            recordMove(ctx, c.epoch ?: UINT64_MAX, CGEventGetLocation(event), time, NO);
+        } else if (cursorOwner == ctx && pin.pending &&
+                   (type == kCGEventLeftMouseUp || type == kCGEventRightMouseUp)) {
             uint64_t key = pin.epoch;
             pin.last = time;
             dispatch_async(dispatch_get_main_queue(), ^{
@@ -310,9 +304,45 @@ static CGEventRef route(CGEventType type, CGEventRef event, uint64_t from, doubl
     }
     return event;
 }
+// Use the source reported by HID first. Only continue a previously verified
+// anonymous sequence. Never choose a pad based on a UI selection or proximity.
+static CGEventRef dispatchInput(CGEventType type, CGEventRef event, uint64_t from, double time) {
+    PadState *ctx = NULL;
+    if (from) {
+        for (int i = 0; i < PadCount; i++)
+            if (pads[i].target == from)
+                ctx = &pads[i];
+    } else if (type == kCGEventLeftMouseDragged || type == kCGEventLeftMouseUp) {
+        for (int i = 0; i < PadCount; i++) {
+            if (!pads[i].enabled || !pads[i].drag.active)
+                continue;
+            if (ctx)
+                return event;
+            ctx = &pads[i];
+        }
+    } else if (type == kCGEventMouseMoved && lastMotionPad && motionSource.active) {
+        ctx = lastMotionPad;
+        // Another pad is being touched. An anonymous move could belong to it.
+        PadState *peer = ctx == &pads[ExternalPad] ? &pads[BuiltInPad] : &pads[ExternalPad];
+        Contacts other = readContacts(peer);
+        if (other.count && time - other.frameTime < .085)
+            ctx = NULL;
+    }
+    if (type != kCGEventMouseMoved || ctx != lastMotionPad)
+        motionSource = (MotionSource){0};
+    lastMotionPad = type == kCGEventMouseMoved ? ctx : NULL;
+    if (!ctx || !ctx->enabled || !ctx->target) {
+        if (type != kCGEventScrollWheel)
+            forgetCursor();
+        return event;
+    }
+    if (cursorOwner && cursorOwner != ctx && type != kCGEventScrollWheel)
+        forgetCursor();
+    return route(ctx, type, event, from, time, readContacts(ctx));
+}
 static CGEventRef handle(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *context) {
     if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
-        configureLevels((EdgeLayout){0}, NO);
+        silenceLevels();
         failed = YES;
         filtering = NO;
         return event;
@@ -321,21 +351,29 @@ static CGEventRef handle(CGEventTapProxy proxy, CGEventType type, CGEventRef eve
         return event;
     double time = now();
 
-    Contacts c = readContacts();
-
     CFTypeRef hid = copyHID(event);
     uint64_t from = hid ? sender(hid) : 0;
     if (hid)
         CFRelease(hid);
-    return route(type, event, from, time, c);
+    return dispatchInput(type, event, from, time);
+}
+static void resetRouting(PadState *ctx) {
+    if (ctx == cursorOwner)
+        forgetCursor();
+    if (ctx == lastMotionPad) {
+        lastMotionPad = NULL;
+        motionSource = (MotionSource){0};
+    }
+    disarmDrag(ctx);
+    clearWheel(ctx);
+    memset(ctx->held, 0, sizeof ctx->held);
+    memset(ctx->dropped, 0, sizeof ctx->dropped);
 }
 static void stopFilter(void) {
-    configureLevels((EdgeLayout){0}, NO);
+    silenceLevels();
     finishEdge(pin.epoch);
-    clearPin();
-    disarmDrag();
-    clearWheel();
-    motionSource = (MotionSource){0};
+    for (int i = 0; i < PadCount; i++)
+        resetRouting(&pads[i]);
     filtering = NO;
     endRebase();
     if (tap) {
@@ -349,8 +387,6 @@ static void stopFilter(void) {
         CFRelease(source);
         source = NULL;
     }
-    memset(dropped, 0, sizeof dropped);
-    memset(held, 0, sizeof held);
 }
 static BOOL enableFilter(void) {
 #define MASK(t) CGEventMaskBit(kCGEvent##t)
@@ -375,7 +411,6 @@ static BOOL enableFilter(void) {
         startRebase();
     filtering = YES;
     failed = NO;
-    clearWheel();
     mixedScroll = passedMomentum = 0;
     linkedDrags = dragStarted = dragPaused = dragResumed = 0;
     restored = restoreError = correlated = 0;
@@ -390,6 +425,7 @@ static BOOL enableFilter(void) {
 
 // Resolve dynamic colors in the active drawing appearance. Storing a CGColor
 // on a layer at launch leaves a stale background after a system theme switch.
+#include "Devices.h"
 #include "EdgeStyle.h"
 #include "LevelHUD.h"
 @interface SettingsSurface : NSView

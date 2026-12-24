@@ -1,7 +1,22 @@
 @interface MapView : NSView
 @property EdgeLayout edgeLayout;
+@property PadKind kind;
+@property (copy) NSString *notice;
+@property (copy) void (^editEdge)(EdgeSide);
 @end
 @implementation MapView
+- (EdgeSide)edgeAtPoint:(CGPoint)p {
+    NSRect b = NSInsetRect(self.bounds, 14, 14);
+    if (!NSPointInRect(p, b))
+        return SideCount;
+    CGPoint normalized = CGPointMake((p.x - NSMinX(b)) / NSWidth(b), (p.y - NSMinY(b)) / NSHeight(b));
+    return sideAt(normalized, pads[_kind].margin);
+}
+- (void)mouseDown:(NSEvent *)event {
+    EdgeSide side = [self edgeAtPoint:[self convertPoint:event.locationInWindow fromView:nil]];
+    if (side != SideCount && _editEdge)
+        _editEdge(side);
+}
 - (void)drawStrip:(NSRect)strip edge:(EdgeSide)i rim:(NSBezierPath *)rim {
     if (NSIsEmptyRect(strip))
         return;
@@ -25,10 +40,10 @@
     if (thickness < 13)
         return;
     NSPoint mid = NSMakePoint(NSMidX(strip), NSMidY(strip));
-    [self drawFunction:a at:mid size:fmin(18, thickness * .62) color:ink];
+    [self drawFunction:a at:mid size:fmin(21, thickness * .62) color:ink];
     if (a == ProtectOnly || thickness < 18 || (vertical ? NSHeight(strip) : NSWidth(strip)) < 96)
         return;
-    CGFloat spread = vertical ? 42 : 50;
+    CGFloat spread = vertical ? 49 : MIN(50, NSWidth(strip) / 3);
     for (int sign = -1; sign <= 1; sign += 2) {
         NSString *symbol = vertical ? (sign == 1 ? @"chevron.up" : @"chevron.down")
                                     : (sign == 1 ? @"chevron.right" : @"chevron.left");
@@ -50,6 +65,8 @@
     wash(rim, tone(0x232a34, 0xf2f5f9), tone(0x181e26, 0xe1e6ee));
     [NSGraphicsContext saveGraphicsState];
     [rim addClip];
+    PadState *ctx = &pads[_kind];
+    Margins margin = ctx->margin;
     CGFloat w = NSWidth(b), h = NSHeight(b), left = w * margin.left, right = w * margin.right;
     CGFloat bottom = h * margin.bottom, top = h * margin.top;
     strokePath(rim, [NSColor.whiteColor colorWithAlphaComponent:darkUI() ? .30 : .88], 1.8);
@@ -61,12 +78,26 @@
     [self drawStrip:NSMakeRect(b.origin.x + left, b.origin.y, w - left - right, bottom)
                edge:BottomSide
                 rim:rim];
-    Contacts c = readContacts();
+    Contacts c = readContacts(ctx);
+    if (self.notice.length) {
+        [[tone(0x191e26, 0xf2f4f9) colorWithAlphaComponent:.65] setFill];
+        NSRectFillUsingOperation(b, NSCompositingOperationSourceOver);
+        NSDictionary *style = @{
+            NSFontAttributeName : [NSFont systemFontOfSize:14 weight:NSFontWeightMedium],
+            NSForegroundColorAttributeName : NSColor.secondaryLabelColor
+        };
+        NSSize size = [self.notice sizeWithAttributes:style];
+        [self.notice
+               drawAtPoint:NSMakePoint(round(NSMidX(b) - size.width / 2), round(NSMidY(b) - size.height / 2))
+            withAttributes:style];
+        [NSGraphicsContext restoreGraphicsState];
+        return;
+    }
     for (int i = 0; i < c.count; i++) {
         CGPoint p = c.p[i];
         CGFloat x = b.origin.x + w * p.x, y = b.origin.y + h * p.y;
         BOOL outside = atEdge(&c, i);
-        BOOL ignored = outside && interior(c) > 0 && !(edgeDrag.active && dragOutside(c));
+        BOOL ignored = outside && interior(c) > 0 && !(ctx->drag.active && dragOutside(ctx, c));
         CGFloat d = ignored ? 6 : 11;
         NSBezierPath *dot = [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(x - d, y - d, 2 * d, 2 * d)];
         NSColor *ink = outside ? NSColor.systemOrangeColor : tone(0xe8f5ff, 0x566c84);

@@ -1,52 +1,82 @@
-- (void)showOptions:(NSButton *)sender {
-    if (options.shown) {
-        [options performClose:sender];
-        return;
+- (void)dismissEditor:(id)sender {
+    if (editor.shown)
+        [editor performClose:sender];
+    if (editingSide >= 0 && editingSide < SideCount) {
+        captions[editingSide].expanded = NO;
+        captions[editingSide].needsDisplay = YES;
     }
-    [self syncLogin];
-    [self render];
-    [options showRelativeToRect:sender.bounds ofView:sender preferredEdge:NSRectEdgeMinY];
+    editingSide = -1;
 }
-- (void)makeOptions {
-    options = [NSPopover new];
-    options.behavior = NSPopoverBehaviorTransient;
+- (void)popoverDidClose:(NSNotification *)note {
+    if (note.object == editor && !editor.shown)
+        [self dismissEditor:nil];
+}
+- (void)editCaption:(NSButton *)sender {
+    int side = (int)sender.tag;
+    BOOL close = editor.shown && editingSide == side;
+    [self dismissEditor:sender];
+    if (close || side < 0 || side >= SideCount)
+        return;
+    editingSide = side;
+    [self refreshEditor];
+    captions[side].expanded = YES;
+    captions[side].needsDisplay = YES;
+    NSRectEdge direction[] = {NSRectEdgeMaxX, NSRectEdgeMinX, NSRectEdgeMaxY, NSRectEdgeMinY};
+    [editor showRelativeToRect:sender.bounds ofView:sender preferredEdge:direction[side]];
+}
+- (void)makeEditor {
+    __weak App *owner = self;
+    editor = [NSPopover new];
+    editor.behavior = NSPopoverBehaviorTransient;
+    editor.animates = NO;
+    editor.delegate = self;
     NSViewController *body = [NSViewController new];
-    body.view = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 392, 215)];
-    options.contentViewController = body;
-    NSTextField *title = [NSTextField labelWithString:@"过滤设置"];
-    title.frame = NSMakeRect(18, 171, 180, 25);
-    title.font = [NSFont systemFontOfSize:16 weight:NSFontWeightSemibold];
-    [body.view addSubview:title];
-    NSButton *scan = [NSButton buttonWithTitle:@"重新识别" target:self action:@selector(connect:)];
-    scan.frame = NSMakeRect(266, 167, 112, 32);
-    scan.image = symbolImage(@"arrow.clockwise", 11, nil);
-    scan.imagePosition = NSImageLeading;
-    [body.view addSubview:scan];
-    motion = [NSButton checkboxWithTitle:@"同时过滤边缘的光标移动和滚动"
-                                  target:self
-                                  action:@selector(motionChange:)];
-    motion.frame = NSMakeRect(17, 130, 355, 26);
-    motion.state = [prefs boolForKey:@"FilterMotion"];
-    [body.view addSubview:motion];
-    login = [NSButton checkboxWithTitle:@"登录时自动启动" target:self action:@selector(changeLogin:)];
-    login.frame = NSMakeRect(17, 98, 350, 26);
-    login.allowsMixedState = YES;
-    [body.view addSubview:login];
-    NSBox *line = [[NSBox alloc] initWithFrame:NSMakeRect(18, 86, 356, 1)];
-    line.boxType = NSBoxSeparator;
-    [body.view addSubview:line];
-    details = [NSTextField wrappingLabelWithString:@""];
-    details.frame = NSMakeRect(18, 39, 356, 36);
-    details.font = [NSFont systemFontOfSize:12];
-    details.textColor = NSColor.secondaryLabelColor;
-    [body.view addSubview:details];
-    NSTextField *tip = [NSTextField labelWithString:@"宽度为 0% 时该边正常响应。关闭窗口后仍会运行。"];
-    tip.font = [NSFont systemFontOfSize:12];
-    tip.textColor = NSColor.secondaryLabelColor;
-    tip.frame = NSMakeRect(18, 12, 359, 22);
-    [body.view addSubview:tip];
+    NSView *surface = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 280, 202)];
+    body.view = surface;
+    editor.contentViewController = body;
+    editorHeading = [NSTextField labelWithString:@""];
+    editorHeading.font = [NSFont systemFontOfSize:15 weight:NSFontWeightSemibold];
+    [surface addSubview:editorHeading];
+    closeEditor = [NSButton buttonWithImage:symbolImage(@"xmark", 12, NSColor.secondaryLabelColor)
+                                     target:self
+                                     action:@selector(dismissEditor:)];
+    closeEditor.bordered = NO;
+    [closeEditor setAccessibilityLabel:@"收起设置"];
+    [surface addSubview:closeEditor];
+    functions = [[ChoiceBar alloc] initWithFrame:NSMakeRect(18, 113, 244, 36)
+                                          titles:@[ @"仅防误触", @"亮度", @"音量" ]
+                                          widths:@[ @92, @71, @71 ]];
+    functions.picked = ^(NSInteger action) {
+        App *app = owner;
+        if (app)
+            [app setEdge:app->editingSide action:(EdgeAction)action kind:app->selected];
+    };
+    [surface addSubview:functions];
+    NSTextField *label = [NSTextField labelWithString:@"边缘宽度"];
+    label.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
+    label.frame = NSMakeRect(19, 76, 145, 21);
+    [surface addSubview:label];
+    widthValue = [NSTextField labelWithString:@""];
+    widthValue.frame = NSMakeRect(174, 76, 86, 21);
+    widthValue.alignment = NSTextAlignmentRight;
+    widthValue.font = [NSFont monospacedDigitSystemFontOfSize:13 weight:NSFontWeightMedium];
+    [surface addSubview:widthValue];
+    widthSlider = [[NSSlider alloc] initWithFrame:NSMakeRect(17, 43, 246, 27)];
+    widthSlider.cell = [WidthCell new];
+    widthSlider.minValue = 0;
+    widthSlider.maxValue = 40;
+    widthSlider.continuous = YES;
+    widthSlider.target = self;
+    widthSlider.action = @selector(editWidth:);
+    [surface addSubview:widthSlider];
+    editorDetail = [NSTextField labelWithString:@""];
+    editorDetail.frame = NSMakeRect(19, 13, 244, 22);
+    editorDetail.font = [NSFont systemFontOfSize:12];
+    editorDetail.textColor = NSColor.secondaryLabelColor;
+    [surface addSubview:editorDetail];
 }
 - (void)buildSettingsWithDefaults:(NSUserDefaults *)defaults {
+    __weak App *owner = self;
     NSMenu *menu = [NSMenu new], *sub = [NSMenu new];
     NSMenuItem *item = [NSMenuItem new];
     [menu addItem:item];
@@ -54,7 +84,7 @@
     [sub addItemWithTitle:@"退出 iTouchCage" action:@selector(terminate:) keyEquivalent:@"q"];
     NSApp.mainMenu = menu;
     win = [[NSWindow alloc]
-        initWithContentRect:NSMakeRect(0, 0, 760, 510)
+        initWithContentRect:NSMakeRect(0, 0, 736, 544)
                   styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
                             NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskFullSizeContentView
                     backing:NSBackingStoreBuffered
@@ -68,147 +98,121 @@
     win.releasedWhenClosed = NO;
     win.contentView = [[SettingsSurface alloc] initWithFrame:win.contentView.bounds];
     prefs = defaults;
-    [prefs registerDefaults:@{
-        @"Margin0" : @15,
-        @"Margin1" : @15,
-        @"Enabled" : @YES,
-        @"FilterMotion" : @YES,
-        @"EdgeControls" : @YES,
-        @"LeftAction" : @(AdjustBrightness),
-        @"RightAction" : @(AdjustVolume)
-    }];
+    [prefs registerDefaults:@{@"Enabled" : @YES}];
     wanted = [prefs boolForKey:@"Enabled"];
-    edgeLayout = readEdgeLayout(prefs);
-    [self makeOptions];
-
+    selected = [prefs integerForKey:@"EditingPad"] == BuiltInPad ? BuiltInPad : ExternalPad;
+    editingSide = -1;
+    for (int k = 0; k < PadCount; k++) {
+        configs[k] = readOptions(prefs, k);
+        applyPadOptions(&pads[k], configs[k], NO);
+    }
+    [self makeEditor];
     NSImage *art = [NSImage imageNamed:@"iTouchCage"];
     if (!art && [NSBundle.mainBundle.bundleIdentifier isEqual:@"org.itouchcage.app"])
         art = NSApp.applicationIconImage;
     if (!art)
         art = [[NSImage alloc] initWithContentsOfFile:@"Resources/AppIcon.png"];
-    NSImageView *logo = [[NSImageView alloc] initWithFrame:NSMakeRect(22, 412, 72, 72)];
+    NSImageView *logo = [[NSImageView alloc] initWithFrame:NSMakeRect(20, 466, 43, 43)];
     logo.image = art;
     logo.imageScaling = NSImageScaleProportionallyUpOrDown;
     [logo setAccessibilityLabel:@"iTouchCage"];
     [win.contentView addSubview:logo];
-    NSTextField *name = [self label:@"iTouchCage" rect:NSMakeRect(101, 444, 151, 34) size:23 bold:YES];
-    name.font = [NSFont systemFontOfSize:23 weight:NSFontWeightBold];
-    light = [[StatusLight alloc] initWithFrame:NSMakeRect(242, 452, 19, 19)];
-    [win.contentView addSubview:light];
-    status = [self label:@"" rect:NSMakeRect(265, 447, 284, 26) size:14 bold:YES];
-    instructions = [self label:@"" rect:NSMakeRect(102, 416, 442, 22) size:12 bold:NO];
-
-    presetButton = [[ActionPicker alloc] initWithFrame:NSMakeRect(562, 437, 130, 32) pullsDown:YES];
-    presetButton.bordered = NO;
-    [presetButton addItemWithTitle:@"常用组合"];
-    [self addPresetsTo:presetButton.menu];
-    [presetButton setAccessibilityLabel:@"常用组合"];
-    [win.contentView addSubview:presetButton];
-    PlateButton *gear = [[PlateButton alloc] initWithFrame:NSMakeRect(702, 437, 34, 32)];
-    gear.bordered = NO;
-    gear.glyph = @"gearshape";
-    gear.title = @"过滤设置";
-    gear.toolTip = @"过滤设置与设备状态";
-    gear.target = self;
-    gear.action = @selector(showOptions:);
-    [gear setAccessibilityLabel:@"过滤设置"];
-    [win.contentView addSubview:gear];
-
-    map = [[MapView alloc] initWithFrame:NSMakeRect(193, 126, 374, 232)];
-    [map setAccessibilityLabel:@"妙控板实时触点与边缘功能"];
+    [self label:@"iTouchCage" rect:NSMakeRect(69, 470, 153, 30) size:20 bold:YES];
+    deviceBar = [[ChoiceBar alloc] initWithFrame:NSMakeRect(278, 470, 180, 36)
+                                          titles:@[ @"内置", @"外接" ]
+                                          widths:@[ @86, @86 ]];
+    deviceBar.buttons[0].glyph = @"laptopcomputer";
+    deviceBar.buttons[1].glyph = @"trackpad";
+    deviceBar.buttons[0].toolTip = @"编辑内置触控板，外接设置保持不变";
+    deviceBar.buttons[1].toolTip = @"编辑外接妙控板，内置设置保持不变";
+    deviceBar.picked = ^(NSInteger i) {
+        [owner selectPad:i ? ExternalPad : BuiltInPad];
+    };
+    [win.contentView addSubview:deviceBar];
+    deviceLabel = [self label:@"" rect:NSMakeRect(537, 475, 80, 22) size:13 bold:YES];
+    deviceLabel.alignment = NSTextAlignmentRight;
+    padSwitch = [[GestureSwitch alloc] initWithFrame:NSMakeRect(623, 474, 44, 27)];
+    [padSwitch setButtonType:NSButtonTypeSwitch];
+    [padSwitch setAccessibilitySubrole:NSAccessibilitySwitchSubrole];
+    padSwitch.title = @"启用过滤";
+    padSwitch.toolTip = @"仅控制当前设备的过滤。关闭后恢复系统原生操作";
+    padSwitch.bordered = NO;
+    padSwitch.target = self;
+    padSwitch.action = @selector(togglePad:);
+    [win.contentView addSubview:padSwitch];
+    more = [NSButton buttonWithImage:symbolImage(@"ellipsis", 18, nil)
+                              target:self
+                              action:@selector(showOptions:)];
+    more.frame = NSMakeRect(676, 472, 36, 32);
+    more.bordered = NO;
+    more.toolTip = @"常用组合、触感反馈和更多设置";
+    [more setAccessibilityLabel:@"更多设置"];
+    [win.contentView addSubview:more];
+    for (int i = 0; i < 2; i++) {
+        NSBox *rule =
+            [[NSBox alloc] initWithFrame:i ? NSMakeRect(25, 78, 686, 1) : NSMakeRect(0, 451, 736, 1)];
+        rule.boxType = NSBoxSeparator;
+        [win.contentView addSubview:rule];
+    }
+    map = [[MapView alloc] initWithFrame:NSMakeRect(145, 127, 446, 278)];
+    map.editEdge = ^(EdgeSide edge) {
+        App *app = owner;
+        if (app)
+            [app editCaption:app->captions[edge]];
+    };
     [win.contentView addSubview:map];
     for (int i = 0; i < SideCount; i++) {
-        BOOL side = i < 2;
-        CGFloat x = i == 0 ? 32 : (i == 1 ? 574 : 220);
-        CGFloat y = side ? 179 : (i == 2 ? 365 : 77);
-        EdgePlate *panel = [[EdgePlate alloc]
-            initWithFrame:side ? NSMakeRect(x, y, 164, 126) : NSMakeRect(x, i == 2 ? y - 8 : y, 320, 51)];
-        panel.side = i;
-        [win.contentView addSubview:panel];
-        if (i == 1)
-            x += 8;
-        NSTextField *label =
-            [self label:sideName(i)
-                   rect:side ? NSMakeRect(x + 14, y + 91, 90, 24) : NSMakeRect(x + 13, y + 9, 45, 24)
-                   size:14
-                   bold:YES];
-        if (!side)
-            label.toolTip = i == 2 ? @"靠键盘的一边" : @"靠身体的一边";
-        numbers[i] =
-            [self label:@""
-                   rect:side ? NSMakeRect(x + 14, y + 31, 70, 21) : NSMakeRect(x + 158, y + 10, 47, 22)
-                   size:13
-                   bold:NO];
-        numbers[i].font = [NSFont monospacedDigitSystemFontOfSize:13 weight:NSFontWeightMedium];
-        numbers[i].textColor = NSColor.labelColor;
-        if (!side)
-            numbers[i].alignment = NSTextAlignmentRight;
-        NSRect box = side ? NSMakeRect(x + 12, y + 57, 132, 29) : NSMakeRect(x + 51, y + 7, 105, 29);
-        edgePickers[i] = [[ActionPicker alloc] initWithFrame:box pullsDown:NO];
-        edgePickers[i].bordered = NO;
-        edgePickers[i].tag = i;
-        edgePickers[i].target = self;
-        edgePickers[i].action = @selector(chooseAction:);
-        [edgePickers[i] setAccessibilityLabel:[sideName(i) stringByAppendingString:@"双指功能"]];
-        for (int a = 0; a < ActionCount; a++) {
-            [edgePickers[i] addItemWithTitle:actionName(a)];
-            [edgePickers[i] itemAtIndex:a].image = symbolImage(actionSymbol(a), 13, nil);
-        }
-        [win.contentView addSubview:edgePickers[i]];
-        sliders[i] = [[NSSlider alloc]
-            initWithFrame:side ? NSMakeRect(x + 10, y + 8, 136, 24) : NSMakeRect(x + 210, y + 9, 100, 25)];
-        sliders[i].cell = [WidthCell new];
-        sliders[i].minValue = 0;
-        sliders[i].maxValue = 40;
-        sliders[i].integerValue = [prefs integerForKey:[NSString stringWithFormat:@"Margin%d", i]];
-        sliders[i].target = self;
-        sliders[i].action = @selector(update:);
-        [sliders[i] setAccessibilityLabel:[sideName(i) stringByAppendingString:@"防误触宽度"]];
-        sliders[i].toolTip = @"宽度设为 0% 时，该边的过滤和调节都关闭";
-        sliders[i].continuous = YES;
-        [win.contentView addSubview:sliders[i]];
+        NSRect r = i < 2 ? NSMakeRect(i ? 592 : 16, 231, 128, 70)
+                         : NSMakeRect(251, i == TopSide ? 399 : 90, 234, 40);
+        EdgeCaption *c = [[EdgeCaption alloc] initWithFrame:r];
+        c.tag = i;
+        c.title = sideName(i);
+        c.bordered = NO;
+        c.target = self;
+        c.action = @selector(editCaption:);
+        c.toolTip = [NSString stringWithFormat:@"设置%@的宽度和功能", sideName(i)];
+        captions[i] = c;
+        [win.contentView addSubview:c];
     }
-
-    NSBox *separator = [[NSBox alloc] initWithFrame:NSMakeRect(32, 60, 696, 1)];
-    separator.boxType = NSBoxSeparator;
-    [win.contentView addSubview:separator];
-    controlsToggle = [[GestureSwitch alloc] initWithFrame:NSMakeRect(30, 15, 52, 29)];
-    [controlsToggle setButtonType:NSButtonTypeSwitch];
-    controlsToggle.title = @"双指调节";
-    controlsToggle.bordered = NO;
-    [controlsToggle setAccessibilitySubrole:NSAccessibilitySwitchSubrole];
-    [controlsToggle setAccessibilityLabel:@"边缘双指调节"];
-    controlsToggle.toolTip = @"关闭后只防误触，保留各边的功能";
-    controlsToggle.target = self;
-    controlsToggle.action = @selector(toggleControls:);
-    [win.contentView addSubview:controlsToggle];
-    [self label:@"双指调节" rect:NSMakeRect(91, 17, 108, 24) size:14 bold:YES];
+    [self label:@"沿边调节" rect:NSMakeRect(26, 38, 160, 23) size:14 bold:YES];
+    instructions = [self label:@"" rect:NSMakeRect(26, 14, 426, 20) size:12 bold:NO];
+    modeBar = [[ChoiceBar alloc] initWithFrame:NSMakeRect(479, 21, 232, 36)
+                                        titles:@[ @"仅防误触", @"单指", @"双指" ]
+                                        widths:@[ @88, @66, @68 ]];
+    modeBar.picked = ^(NSInteger i) {
+        App *app = owner;
+        if (app)
+            [app setMode:i kind:app->selected];
+    };
+    [win.contentView addSubview:modeBar];
     grant = [NSButton buttonWithTitle:@"打开授权设置…" target:self action:@selector(permission:)];
-    grant.frame = NSMakeRect(434, 12, 160, 35);
-    grant.bezelColor = NSColor.controlAccentColor;
+    grant.frame = NSMakeRect(362, 205, 151, 34);
     [win.contentView addSubview:grant];
     locate = [NSButton buttonWithTitle:@"在访达中显示" target:self action:@selector(reveal:)];
-    locate.frame = NSMakeRect(285, 12, 145, 35);
+    locate.frame = NSMakeRect(223, 205, 136, 34);
     [win.contentView addSubview:locate];
-    grant.toolTip = @"全局过滤需要系统控制权限。请确认信任此应用后再允许。";
-    run = [[PlateButton alloc] initWithFrame:NSMakeRect(629, 14, 100, 31)];
-    run.bordered = NO;
-    run.title = @"开始过滤";
-    run.target = self;
-    run.action = @selector(toggle:);
+    run = [NSButton buttonWithTitle:@"恢复全部" target:self action:@selector(toggle:)];
+    run.frame = NSMakeRect(313, 205, 110, 34);
     [win.contentView addSubview:run];
-    [self update:nil];
+    grant.hidden = locate.hidden = run.hidden = YES;
+    [self refreshChoices];
 }
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
     __weak App *owner = self;
-    levelFeedback = ^(EdgeAction a, LevelStatus state, double value) {
-        [owner feedback:a status:state value:value];
+    levelFeedback = ^(LevelRequest r, LevelStatus state, double value, BOOL native, BOOL changed) {
+        [owner feedback:r status:state value:value native:native changed:changed];
     };
     [self buildSettingsWithDefaults:NSUserDefaults.standardUserDefaults];
     [self makeTray];
     [self syncLogin];
     loaded = loadAPIs();
+    started = YES;
     [self connect:nil];
+    if (!pads[selected].device && pads[1 - selected].device) {
+        selected = 1 - selected;
+        [self refreshChoices];
+        [self render];
+    }
     [win center];
     NSTimer *timer = [NSTimer timerWithTimeInterval:1. / 20
                                              target:self
@@ -228,7 +232,10 @@
     [self disconnect];
     [NSStatusBar.systemStatusBar removeStatusItem:tray];
 }
-@end int main(int argc, char **argv) {
+@end
+
+    int
+    main(int argc, char **argv) {
     @autoreleasepool {
         [NSApplication sharedApplication];
         __attribute__((objc_precise_lifetime)) App *a = [App new];

@@ -61,53 +61,165 @@ static void drawType(NSString *s, CGFloat x, CGFloat y, CGFloat size, NSFontWeig
     [s drawAtPoint:NSMakePoint(round(x), round(y - [s sizeWithAttributes:attrs].height / 2))
         withAttributes:attrs];
 }
-static void drawControlSurface(NSRect rect, BOOL pressed, BOOL strong) {
-    NSBezierPath *p = rounded(NSInsetRect(rect, 1, 1), 8);
-    NSColor *low = strong ? tone(0x363f4b, 0xe4e8ef) : tone(0x2c333d, 0xf4f6fa);
-    NSColor *high = strong ? tone(0x48515e, 0xffffff) : tone(0x39414d, 0xffffff);
-    wash(p, pressed ? low : high, pressed ? high : low);
-    strokePath(p, tone(strong ? 0x59616e : 0x424b56, 0xc8cdd5), .8);
+static CGFloat textWidth(NSString *title, CGFloat size, NSFontWeight weight) {
+    return [title sizeWithAttributes:@{NSFontAttributeName : [NSFont systemFontOfSize:size weight:weight]}]
+        .width;
 }
-// Native menu tracking, keyboard selection and VoiceOver remain with NSPopUpButton.
-@interface ActionPicker : NSPopUpButton
-@property BOOL dormant;
-@end
-@implementation ActionPicker
-- (void)drawRect:(NSRect)dirty {
-    NSRect r = self.bounds;
-    CGFloat y = NSMidY(r);
-    drawControlSurface(r, self.isHighlighted, NO);
-    NSColor *ink = self.enabled ? NSColor.labelColor : NSColor.disabledControlTextColor;
-    if (self.pullsDown) {
-        drawType(@"常用组合", 14, y, 14, NSFontWeightMedium, ink);
-    } else {
-        EdgeAction a = (EdgeAction)MAX(0, self.indexOfSelectedItem);
-        if (a != ProtectOnly) {
-            drawSymbol(actionSymbol(a), NSMakePoint(17, y), 14,
-                       self.enabled && !self.dormant ? edgeInk(a) : NSColor.secondaryLabelColor);
-        }
-        drawType(actionName(a), a == ProtectOnly ? 10 : 32, y, 13, NSFontWeightMedium, ink);
-    }
-    drawSymbol(@"chevron.down", NSMakePoint(NSMaxX(r) - 15, y), 10, ink);
+static void centeredText(NSString *text, NSPoint point, CGFloat size, NSFontWeight weight, NSColor *ink) {
+    drawType(text, point.x - textWidth(text, size, weight) / 2, point.y, size, weight, ink);
 }
-@end
-@interface PlateButton : NSButton
+
+@interface SegmentChoice : NSButton
 @property (copy) NSString *glyph;
+@property BOOL off;
 @end
-@implementation PlateButton
+@implementation SegmentChoice
 - (void)drawRect:(NSRect)dirty {
-    NSRect r = self.bounds;
-    drawControlSurface(r, self.isHighlighted, YES);
-    NSColor *ink = self.enabled ? NSColor.labelColor : NSColor.disabledControlTextColor;
-    if (self.glyph)
-        drawSymbol(self.glyph, NSMakePoint(NSMidX(r), NSMidY(r)), 16, ink);
-    else {
-        CGFloat w = [self.title sizeWithAttributes:@{
-                        NSFontAttributeName : [NSFont systemFontOfSize:14 weight:NSFontWeightMedium]
-                    }]
-                        .width;
-        drawType(self.title, (r.size.width - w) / 2, NSMidY(r), 14, NSFontWeightMedium, ink);
+    BOOL on = self.state == NSControlStateValueOn;
+    NSRect b = self.bounds;
+    if (on || self.highlighted) {
+        NSColor *color = on ? tone(0x414956, 0xffffff) : tone(0x2a303b, 0xdce2ea);
+        shadowedFill(rounded(NSInsetRect(b, .5, .5), 7), color, 2, -1, on ? .22 : 0);
     }
+    NSColor *ink = !self.enabled ? NSColor.disabledControlTextColor
+                   : on          ? NSColor.labelColor
+                                 : tone(0xb2bac7, 0x596575);
+    CGFloat x = NSMidX(b), y = NSMidY(b);
+    if (self.glyph) {
+        NSPoint icon = NSMakePoint(x - 18, y);
+        if ([self.glyph isEqualToString:@"trackpad"]) {
+            // There is no Magic Trackpad glyph on some supported macOS builds.
+            NSRect face = NSMakeRect(icon.x - 7.5, icon.y - 5.5, 15, 11);
+            NSBezierPath *outline = rounded(face, 2.6);
+            [[ink colorWithAlphaComponent:.20] setFill];
+            [outline fill];
+            strokePath(outline, ink, 1.35);
+            NSBezierPath *rest = [NSBezierPath bezierPath];
+            [rest moveToPoint:NSMakePoint(icon.x - 7, icon.y + 2.4)];
+            [rest lineToPoint:NSMakePoint(icon.x + 7, icon.y + 2.4)];
+            strokePath(rest, ink, .95);
+        } else {
+            drawSymbol(self.glyph, icon, 13, ink);
+        }
+        if (self.off) {
+            NSBezierPath *slash = [NSBezierPath bezierPath];
+            [slash moveToPoint:NSMakePoint(icon.x - 8, icon.y - 8)];
+            [slash lineToPoint:NSMakePoint(icon.x + 8, icon.y + 8)];
+            strokePath(slash, on ? tone(0x414956, 0xffffff) : tone(0x10151c, 0xe5e9ef), 3.5);
+            strokePath(slash, ink, 1.5);
+        }
+        x += 12;
+    }
+    centeredText(self.title, NSMakePoint(x, y), 13, on ? NSFontWeightSemibold : NSFontWeightMedium, ink);
+}
+@end
+
+// Keep native focus, keyboard activation and accessible button states.
+@interface ChoiceBar : NSView
+@property (nonatomic, copy) NSArray<SegmentChoice *> *buttons;
+@property (nonatomic, copy) void (^picked)(NSInteger);
+@property (nonatomic) NSInteger index;
+- (instancetype)initWithFrame:(NSRect)frame
+                       titles:(NSArray<NSString *> *)titles
+                       widths:(NSArray<NSNumber *> *)widths;
+@end
+@implementation ChoiceBar
+- (instancetype)initWithFrame:(NSRect)frame
+                       titles:(NSArray<NSString *> *)titles
+                       widths:(NSArray<NSNumber *> *)widths {
+    self = [super initWithFrame:frame];
+    if (self) {
+        CGFloat x = 3;
+        NSMutableArray *list = [NSMutableArray array];
+        for (NSUInteger i = 0; i < titles.count; i++) {
+            CGFloat width = widths[i].doubleValue;
+            SegmentChoice *b =
+                [[SegmentChoice alloc] initWithFrame:NSMakeRect(x, 3, width, NSHeight(frame) - 6)];
+            b.bordered = NO;
+            b.title = titles[i];
+            [b setButtonType:NSButtonTypePushOnPushOff];
+            [b setAccessibilityLabel:b.title];
+            b.target = self;
+            b.action = @selector(pick:);
+            b.tag = i;
+            [self addSubview:b];
+            [list addObject:b];
+            x += width + 2;
+        }
+        _buttons = [list copy];
+    }
+    return self;
+}
+- (void)pick:(NSButton *)sender {
+    self.index = sender.tag;
+    if (self.picked)
+        self.picked(sender.tag);
+}
+- (void)setIndex:(NSInteger)index {
+    _index = index;
+    for (SegmentChoice *button in _buttons) {
+        button.state = button.tag == index ? NSControlStateValueOn : NSControlStateValueOff;
+        button.needsDisplay = YES;
+    }
+}
+- (void)drawRect:(NSRect)dirty {
+    [tone(0x10151c, 0xe5e9ef) setFill];
+    [rounded(self.bounds, 10) fill];
+}
+@end
+
+@interface EdgeCaption : NSButton
+@property EdgeAction assignment;
+@property NSInteger percent;
+@property BOOL expanded;
+@end
+@implementation EdgeCaption
+- (void)drawRect:(NSRect)dirty {
+    NSRect b = self.bounds;
+    if (self.highlighted || self.expanded ||
+        [self mouse:[self convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil]
+             inRect:b]) {
+        [[NSColor.labelColor colorWithAlphaComponent:.065] setFill];
+        [rounded(b, 10) fill];
+    }
+    CGFloat x = NSMidX(b), y = NSMidY(b);
+    NSColor *dim = tone(0xb5bdca, 0x626c79);
+    NSString *description =
+        self.percent
+            ? [NSString stringWithFormat:@"%@  %ld%%", actionName(self.assignment), (long)self.percent]
+            : @"0%";
+    NSString *side = sideName((int)self.tag);
+    CGFloat size = self.percent ? 14 : 13;
+    NSColor *ink = self.percent ? NSColor.labelColor : dim;
+    if (self.tag < 2) {
+        centeredText(side, NSMakePoint(x - 8, y - 12), 13, NSFontWeightMedium, dim);
+        drawSymbol(@"chevron.down", NSMakePoint(x + 14, y - 12), 9, dim);
+        centeredText(description, NSMakePoint(x, y + 12), size, NSFontWeightMedium, ink);
+    } else {
+        CGFloat w = textWidth(description, size, NSFontWeightMedium);
+        CGFloat start = x - (36 + w + 18) / 2;
+        drawType(side, start, y, 13, NSFontWeightMedium, dim);
+        drawType(description, start + 36, y, size, NSFontWeightMedium, ink);
+        drawSymbol(@"chevron.down", NSMakePoint(start + 36 + w + 13, y), 9, dim);
+    }
+}
+- (void)updateTrackingAreas {
+    [super updateTrackingAreas];
+    for (NSTrackingArea *area in self.trackingAreas.copy)
+        if (area.owner == self)
+            [self removeTrackingArea:area];
+    NSTrackingAreaOptions opts =
+        NSTrackingMouseEnteredAndExited | NSTrackingInVisibleRect | NSTrackingActiveInKeyWindow;
+    [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
+                                                       options:opts
+                                                         owner:self
+                                                      userInfo:nil]];
+}
+- (void)mouseEntered:(NSEvent *)event {
+    self.needsDisplay = YES;
+}
+- (void)mouseExited:(NSEvent *)event {
+    self.needsDisplay = YES;
 }
 @end
 @interface GestureSwitch : NSButton
@@ -147,57 +259,5 @@ static void drawControlSurface(NSRect rect, BOOL pressed, BOOL strong) {
     NSBezierPath *p = [NSBezierPath bezierPathWithOvalInRect:circle];
     shadowedFill(p, NSColor.whiteColor, 3, 0, .30);
     strokePath(p, [NSColor.blackColor colorWithAlphaComponent:.12], .6);
-}
-@end
-
-// Rotate a single pointer outline so all four inspectors share the same corners.
-@interface EdgePlate : NSView
-@property EdgeSide side;
-@end
-@implementation EdgePlate
-- (void)drawRect:(NSRect)dirty {
-    NSRect r = NSInsetRect(self.bounds, 1, 1);
-    CGFloat width = (_side < 2 ? NSHeight(r) : NSWidth(r));
-    CGFloat height = (_side < 2 ? NSWidth(r) : NSHeight(r)) - 8;
-    NSBezierPath *p = [NSBezierPath bezierPath];
-    CGFloat m = width / 2;
-    [p moveToPoint:NSMakePoint(14, 8)];
-    [p lineToPoint:NSMakePoint(m - 12, 8)];
-    [p curveToPoint:NSMakePoint(m - 2, 1)
-        controlPoint1:NSMakePoint(m - 8, 8)
-        controlPoint2:NSMakePoint(m - 5, 4)];
-    [p curveToPoint:NSMakePoint(m + 2, 1)
-        controlPoint1:NSMakePoint(m - 1, 0)
-        controlPoint2:NSMakePoint(m + 1, 0)];
-    [p curveToPoint:NSMakePoint(m + 12, 8)
-        controlPoint1:NSMakePoint(m + 5, 4)
-        controlPoint2:NSMakePoint(m + 8, 8)];
-    [p appendBezierPathWithArcFromPoint:NSMakePoint(width, 8)
-                                toPoint:NSMakePoint(width, height + 8)
-                                 radius:12];
-    [p appendBezierPathWithArcFromPoint:NSMakePoint(width, height + 8)
-                                toPoint:NSMakePoint(0, height + 8)
-                                 radius:12];
-    [p appendBezierPathWithArcFromPoint:NSMakePoint(0, height + 8) toPoint:NSMakePoint(0, 8) radius:12];
-    [p appendBezierPathWithArcFromPoint:NSMakePoint(0, 8) toPoint:NSMakePoint(14, 8) radius:12];
-    [p closePath];
-    NSAffineTransform *tf = [NSAffineTransform transform];
-    [tf translateXBy:NSMidX(r) yBy:NSMidY(r)];
-    [tf rotateByDegrees:(CGFloat[]){90, -90, 0, 180}[_side]];
-    [tf translateXBy:-width / 2 yBy:-(height + 8) / 2];
-    [p transformUsingAffineTransform:tf];
-    wash(p, tone(0x232a34, 0xffffff), tone(0x1f252e, 0xf3f6fa));
-    strokePath(p, tone(0x434b55, 0xcbd1d9), .85);
-}
-@end
-@interface StatusLight : NSView
-@property NSColor *color;
-@end
-@implementation StatusLight
-- (void)drawRect:(NSRect)dirty {
-    NSBezierPath *p = [NSBezierPath bezierPathWithOvalInRect:NSInsetRect(self.bounds, 4, 4)];
-    [(_color ?: NSColor.secondaryLabelColor) setFill];
-    [p fill];
-    strokePath(p, [NSColor.whiteColor colorWithAlphaComponent:.26], .7);
 }
 @end

@@ -3,6 +3,12 @@
 #define main appMain
 #include "Guard.m"
 #undef main
+static PadState *const fixturePad = &pads[ExternalPad];
+static void configureFixture(EdgeLayout layout, BOOL reset) {
+    os_unfair_lock_lock(&lock);
+    configureLevelsLocked(fixturePad, layout, reset);
+    os_unfair_lock_unlock(&lock);
+}
 
 static const Margins strips = {.15, .15, .15, .15};
 static const EdgeLayout all = {YES, {AdjustBrightness, AdjustVolume, AdjustVolume, AdjustBrightness}};
@@ -38,7 +44,7 @@ static void directions(void) {
                 assert(!trackGesture(&g, &c, strips, layout) && g.phase == FirstDown);
                 c.frameTime += .1;
                 c.count = c.edge = 2;
-                assert(!trackGesture(&g, &c, strips, layout) && g.phase == BothDown);
+                assert(!trackGesture(&g, &c, strips, layout) && g.phase == Armed);
                 assert(g.action == action && g.side == i);
                 double inc = .074 * sign;
                 Contacts moved = raw(1.15, 2, at(i, .56 + inc, .012), at(i, .4 + inc, 0));
@@ -141,6 +147,82 @@ static void rejection(void) {
     }
     assert(g.phase == WaitForLift);
 }
+static void singleDirections(void) {
+    EdgeLayout single = all;
+    single.single = YES;
+    for (int side = 0; side < SideCount; side++) {
+        for (int action = AdjustBrightness; action <= AdjustVolume; action++) {
+            single.actions[side] = action;
+            for (int sign = -1; sign <= 1; sign += 2) {
+                for (int position = 3; position <= 7; position++) {
+                    EdgeGesture g = {0};
+                    double start = position / 10.;
+                    Contacts c = raw(2, 1, at(side, start, 0), CGPointZero);
+                    assert(!trackGesture(&g, &c, strips, single) && g.phase == Armed && g.action == action);
+                    c = raw(2.02, 1, at(side, start + .018 * sign, .002), CGPointZero);
+                    assert(!trackGesture(&g, &c, strips, single) && !g.claimed);
+                    c = raw(2.06, 1, at(side, start + .077 * sign, .002), CGPointZero);
+                    assert(trackGesture(&g, &c, strips, single) == sign && g.claimed && g.side == side);
+                    c = raw(2.10, 1, at(side, start + .13 * sign, .003), CGPointZero);
+                    assert(trackGesture(&g, &c, strips, single) == sign);
+                    c = raw(2.14, 1, at(side, start + .07 * sign, .003), CGPointZero);
+                    assert(trackGesture(&g, &c, strips, single) == -sign);
+                    c = raw(2.16, 0, CGPointZero, CGPointZero);
+                    assert(!trackGesture(&g, &c, strips, single) && g.phase == GestureIdle && !g.claimed);
+                }
+            }
+        }
+    }
+    for (int i = 0; i < 11; i++) {
+        EdgeLayout config = single;
+        EdgeGesture g = {0};
+        Contacts first = raw(1, 1, at(RightSide, .50, 0), CGPointZero);
+        Contacts next = raw(1.05, 1, at(RightSide, .60, 0), CGPointZero);
+        switch (i) {
+        case 0:
+            first = raw(1, 1, CGPointMake(.5, .5), CGPointZero);
+            break;
+        case 1:
+            first = raw(1, 2, at(RightSide, .5, 0), at(RightSide, .65, 0));
+            break;
+        case 2:
+            next.ids[0]++;
+            break;
+        case 3:
+            next = raw(1.05, 1, at(RightSide, .52, -.04), CGPointZero);
+            break;
+        case 4:
+            next.frameTime = 1.4;
+            break;
+        case 5:
+            next.invalid = YES;
+            break;
+        case 6:
+            config.actions[RightSide] = ProtectOnly;
+            break;
+        case 7:
+            config.enabled = NO;
+            break;
+        case 8:
+            next = raw(1.05, 1, at(LeftSide, .68, 0), CGPointZero);
+            break;
+        case 9:
+            next = raw(1.05, 2, at(RightSide, .60, 0), at(RightSide, .72, 0));
+            break;
+        case 10:
+            next = raw(1.05, 1, CGPointMake(.5, .45), CGPointZero);
+            break;
+        }
+        assert(!trackGesture(&g, &first, strips, config));
+        assert(!trackGesture(&g, &next, strips, config) && g.phase == WaitForLift && !g.claimed);
+    }
+    EdgeGesture g = {0};
+    for (int j = 0; j < 100; j++) {
+        Contacts palm = raw(1 + j * .01, 1, at(RightSide, .40 + (j % 2) * .004, 0), CGPointZero);
+        assert(!trackGesture(&g, &palm, strips, single));
+    }
+    assert(g.phase == WaitForLift);
+}
 static int writes, starts;
 static EdgeAction opened;
 static double level;
@@ -178,62 +260,69 @@ static void settle(void) {
 static void sendPair(float x, float u) {
     Touch t[] = {{.state = 4, .ident = 1, .x = x, .y = u},
                  {.state = 4, .ident = 2, .x = x + .02, .y = u + .14}};
-    frame(pad, t, 2, 0, 0);
+    frame(fixturePad->device, t, 2, 0, 0);
 }
 static void lift(void) {
-    frame(pad, NULL, 0, 0, 0);
+    frame(fixturePad->device, NULL, 0, 0, 0);
     settle();
 }
 static void integration(void) {
     beginDevice = mockOpen;
     changeDevice = mockWrite;
-    pad = (void *)0x432;
-    target = 11;
-    margin = strips;
-    includeMotion = YES;
-    configureLevels(all, YES);
+    fixturePad->device = (void *)0x432;
+    fixturePad->target = 11;
+    fixturePad->margin = strips;
+    fixturePad->motion = YES;
+    configureFixture(all, YES);
     sendPair(.04, .35);
     settle();
     assert(starts == 1 && writes == 0 && opened == AdjustBrightness);
     sendPair(.04, .46);
     settle();
-    assert(writes == 1 && level > .5 && displayArea(readContacts()) == 7);
+    assert(writes == 1 && level > .5 && displayArea(fixturePad, readContacts(fixturePad)) == 7);
     CGEventRef e = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 1, 6);
     assert(e);
     CGEventSetIntegerValueField(e, kCGScrollWheelEventScrollPhase, kCGScrollPhaseBegan);
-    assert(route(kCGEventScrollWheel, e, target + 4, now(), readContacts()) == e);
-    assert(route(kCGEventScrollWheel, e, target, now(), readContacts()) == NULL);
+    assert(route(fixturePad, kCGEventScrollWheel, e, fixturePad->target + 4, now(),
+                 readContacts(fixturePad)) == e);
+    assert(route(fixturePad, kCGEventScrollWheel, e, fixturePad->target, now(), readContacts(fixturePad)) ==
+           NULL);
     sendPair(.45, .48);
     settle();
-    assert(writes == 1 && !request.id && current.controlScroll && !current.adjusting);
-    assert(blockFor(current, kCGEventRightMouseDown, now()) && displayArea(current) == 9);
+    assert(writes == 1 && !request.id && fixturePad->contacts.controlScroll &&
+           !fixturePad->contacts.adjusting);
+    assert(blockFor(fixturePad->contacts, kCGEventRightMouseDown, now()) &&
+           displayArea(fixturePad, fixturePad->contacts) == 9);
     CGEventSetIntegerValueField(e, kCGScrollWheelEventScrollPhase, kCGScrollPhaseChanged);
-    assert(!route(kCGEventScrollWheel, e, target, now(), readContacts()));
+    assert(!route(fixturePad, kCGEventScrollWheel, e, fixturePad->target, now(), readContacts(fixturePad)));
     lift();
     CGEventSetIntegerValueField(e, kCGScrollWheelEventScrollPhase, kCGScrollPhaseEnded);
-    assert(!route(kCGEventScrollWheel, e, target, now(), readContacts()));
+    assert(!route(fixturePad, kCGEventScrollWheel, e, fixturePad->target, now(), readContacts(fixturePad)));
     CGEventSetIntegerValueField(e, kCGScrollWheelEventScrollPhase, 0);
     CGEventSetIntegerValueField(e, kCGScrollWheelEventMomentumPhase, kCGMomentumScrollPhaseBegin);
-    assert(!route(kCGEventScrollWheel, e, target, now(), readContacts()));
+    assert(!route(fixturePad, kCGEventScrollWheel, e, fixturePad->target, now(), readContacts(fixturePad)));
     CGEventSetIntegerValueField(e, kCGScrollWheelEventMomentumPhase, 0);
     CGEventSetIntegerValueField(e, kCGScrollWheelEventScrollPhase, kCGScrollPhaseBegan);
     Touch mixed[] = {{.state = 4, .ident = 1, .x = .95, .y = .04},
                      {.state = 4, .ident = 2, .x = .4, .y = .55},
                      {.state = 4, .ident = 3, .x = .56, .y = .6}};
-    frame(pad, mixed, 3, 0, 0);
-    assert(route(kCGEventScrollWheel, e, target, now(), readContacts()) == e && displayArea(current) == 5);
+    frame(fixturePad->device, mixed, 3, 0, 0);
+    assert(route(fixturePad, kCGEventScrollWheel, e, fixturePad->target, now(), readContacts(fixturePad)) ==
+               e &&
+           displayArea(fixturePad, fixturePad->contacts) == 5);
     CFRelease(e);
     lift();
-    clearWheel();
+    clearWheel(fixturePad);
     sendPair(.91, .6);
     sendPair(.91, .50);
     settle();
-    assert(writes == 2 && opened == AdjustVolume && level < .5 && displayArea(current) == 8);
-    configureLevels((EdgeLayout){0}, NO);
+    assert(writes == 2 && opened == AdjustVolume && level < .5 &&
+           displayArea(fixturePad, fixturePad->contacts) == 8);
+    configureFixture((EdgeLayout){0}, NO);
     sendPair(.91, .6);
     settle();
-    assert(writes == 2 && !request.id && !current.adjusting);
-    configureLevels(all, NO);
+    assert(writes == 2 && !request.id && !fixturePad->contacts.adjusting);
+    configureFixture(all, NO);
     sendPair(.91, .73);
     settle();
     assert(writes == 2 && !request.id);
@@ -244,7 +333,7 @@ static void integration(void) {
     sendPair(.04, .4);
     assert(!dispatch_semaphore_wait(reading, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)));
     sendPair(.04, .5);
-    frame(pad, NULL, 0, 0, 0);
+    frame(fixturePad->device, NULL, 0, 0, 0);
     dispatch_semaphore_signal(proceed);
     settle();
     reading = proceed = nil;
@@ -270,11 +359,87 @@ static void integration(void) {
     settle();
     assert(writes == 3 && session.reported);
     lift();
-    configureLevels((EdgeLayout){0}, YES);
+    configureFixture((EdgeLayout){0}, YES);
     assert(adjustedLevel(AdjustVolume, .5, .5, 1000) <= .681);
     assert(adjustedLevel(AdjustBrightness, .3, .2, -100) > .029);
     assert(adjustedLevel(AdjustBrightness, 0, 0, -100) == 0);
     assert(adjustedLevel(AdjustVolume, .93, .94, 200) == 1);
+}
+// The worker owns the shared outputs. A stationary palm or a settings edit on
+// the other pad cannot cancel a recognised adjustment.
+static void alternatingPads(void) {
+    result = LevelOK;
+    PadState *peer = &pads[BuiltInPad];
+    peer->device = (void *)0x987;
+    peer->target = 12;
+    peer->motion = YES;
+    peer->margin = strips;
+    EdgeLayout single = all;
+    single.single = single.haptics = YES;
+    configureFixture(all, YES);
+    os_unfair_lock_lock(&lock);
+    configureLevelsLocked(peer, single, YES);
+    os_unfair_lock_unlock(&lock);
+    int w = writes, n = starts;
+    Touch f = {.ident = 1, .state = 4, .x = .92, .y = .40};
+    frame(peer->device, &f, 1, 0, 0);
+    settle();
+    assert(writes == w && starts == n && !request.id);
+    sendPair(.04, .32);
+    sendPair(.04, .42);
+    settle();
+    w++;
+    assert(writes == w && opened == AdjustBrightness && request.owner == fixturePad);
+    uint64_t active = request.id;
+    frame(peer->device, &f, 1, 0, 0);
+    f.y = .50;
+    frame(peer->device, &f, 1, 0, 0);
+    settle();
+    assert(request.id == active && writes == w && peer->gesture.phase == WaitForLift);
+    frame(peer->device, NULL, 0, 0, 0);
+    assert(request.id == active);
+    lift();
+    f.y = .41;
+    frame(peer->device, &f, 1, 0, 0);
+    f.y = .50;
+    frame(peer->device, &f, 1, 0, 0);
+    settle();
+    w++;
+    assert(writes == w && opened == AdjustVolume && request.owner == peer && request.haptics);
+    active = request.id;
+    sendPair(.03, .26);
+    configureFixture((EdgeLayout){0}, YES);
+    assert(request.id == active && liveStroke == active);
+    f.y = .56;
+    frame(peer->device, &f, 1, 0, 0);
+    settle();
+    w++;
+    assert(writes == w && session.value == .625);
+    frame(peer->device, NULL, 0, 0, 0);
+    settle();
+    assert(!request.id && !liveStroke && !session.id);
+    // Merely landing two fingers does not reserve the output indefinitely.
+    lift();
+    configureFixture(all, YES);
+    sendPair(.03, .36);
+    settle();
+    assert(!request.steps && request.owner == fixturePad);
+    f.y = .6;
+    frame(peer->device, &f, 1, 0, 0);
+    f.y = .51;
+    frame(peer->device, &f, 1, 0, 0);
+    settle();
+    w++;
+    assert(writes == w && request.owner == peer && level < .5);
+    sendPair(.03, .54);
+    settle();
+    assert(writes == w && request.owner == peer);
+    silenceLevels();
+    settle();
+    assert(!request.id && !liveStroke && !session.id);
+    f.y = .42;
+    frame(peer->device, &f, 1, 0, 0);
+    assert(writes == w && !request.id);
 }
 static int packets;
 static IOReturn capture(CFTypeRef d, uint32_t address, uint32_t key, void *bytes, uint32_t n) {
@@ -304,11 +469,15 @@ static void luminance(void) {
 }
 int main(void) {
     @autoreleasepool {
+        fixturePad->margin = marginsFromControls(.20, .20, 0, 0);
         directions();
         rejection();
+        singleDirections();
         integration();
+        alternatingPads();
         luminance();
-        puts("PASS four strips, both actions & directions, palm/drag rejection, inertia, output changes, "
+        puts("PASS one/two fingers, mid-edge starts, four strips, both actions & directions, dual-device "
+             "ownership, palm/drag rejection, inertia, output changes, "
              "stale reads, DDC packet validation");
     }
     return 0;

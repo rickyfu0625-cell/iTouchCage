@@ -1,10 +1,11 @@
-// Non-activating, click-through feedback also works with Settings closed.
+// Only for direct controls (e.g. DDC), quiet unmute and errors. Successful
+// media-key steps rely on the system indicator and never show a second panel.
 static NSString *levelMessage(EdgeAction action, LevelStatus status) {
     switch (status) {
     case LevelOK:
         return nil;
     case OutputMuted:
-        return @"已静音，请先取消静音";
+        return @"仍处于静音，请向上滑动调高音量";
     case OutputChanged:
         return @"输出设备已切换，请重新滑动";
     case NotSupported:
@@ -23,31 +24,29 @@ static NSString *levelMessage(EdgeAction action, LevelStatus status) {
 - (void)drawRect:(NSRect)rect {
     NSRect r = NSInsetRect(self.bounds, 1, 1);
     NSBezierPath *panel = rounded(r, NSHeight(r) / 2);
-    [[rgb(0x191e26) colorWithAlphaComponent:.96] setFill];
+    [tone(0x27292e, 0xf7f8fb) setFill];
     [panel fill];
-    strokePath(panel, [NSColor.whiteColor colorWithAlphaComponent:.21], .9);
-    NSColor *ink = self.action == AdjustBrightness ? rgb(0xffad39) : rgb(0x4ed7ff);
-    drawSymbol((self.action == AdjustVolume && self.value == 0 && !self.message) ? @"speaker.fill"
-                                                                                 : actionSymbol(self.action),
-               NSMakePoint(27, NSMidY(r)), 16, ink);
+    strokePath(panel, tone(0x494a4e, 0xdcdde2), .8);
+    NSColor *ink = NSColor.labelColor;
+    NSString *symbol = self.action == AdjustVolume && self.value == 0 && !self.message
+                           ? @"speaker.slash.fill"
+                           : actionSymbol(self.action);
+    drawSymbol(symbol, NSMakePoint(23, NSMidY(r)), 15, ink);
     if (self.message) {
-        drawType(self.message, 47, NSMidY(r), 13, NSFontWeightMedium, NSColor.whiteColor);
+        drawType(self.message, 44, NSMidY(r), 12, NSFontWeightMedium, ink);
         return;
     }
-    NSRect track = NSMakeRect(48, NSMidY(r) - 3, 147, 6);
-    [rgb(0x4a515c) setFill];
-    [rounded(track, 3) fill];
+    NSRect track = NSMakeRect(44, NSMidY(r) - 2.5, NSWidth(r) - 103, 5);
+    [[ink colorWithAlphaComponent:.17] setFill];
+    [rounded(track, 2.5) fill];
     if (self.value > 0) {
         track.size.width = fmax(4, self.value * NSWidth(track));
         [ink setFill];
-        [rounded(track, 3) fill];
+        [rounded(track, 2.5) fill];
     }
     NSString *number = [NSString stringWithFormat:@"%.0f%%", self.value * 100];
-    CGFloat width = [number sizeWithAttributes:@{
-                        NSFontAttributeName : [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold]
-                    }]
-                        .width;
-    drawType(number, NSMaxX(r) - 17 - width, NSMidY(r), 13, NSFontWeightSemibold, NSColor.whiteColor);
+    drawType(number, NSMaxX(r) - 13 - textWidth(number, 12, NSFontWeightSemibold), NSMidY(r), 12,
+             NSFontWeightSemibold, ink);
 }
 @end
 
@@ -57,7 +56,7 @@ static NSString *levelMessage(EdgeAction action, LevelStatus status) {
 @end
 @implementation LevelHUD
 - (instancetype)init {
-    self = [super initWithContentRect:NSMakeRect(0, 0, 258, 46)
+    self = [super initWithContentRect:NSMakeRect(0, 0, 218, 40)
                             styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
                               backing:NSBackingStoreBuffered
                                 defer:NO];
@@ -91,11 +90,14 @@ static NSString *levelMessage(EdgeAction action, LevelStatus status) {
     [v setAccessibilityLabel:v.message
                                  ?: [NSString
                                         stringWithFormat:@"%@ %.0f%%", actionName(action), value * 100]];
-    if (!self.visible) {
-        NSRect r = NSScreen.screens.firstObject.visibleFrame;
-        [self setFrameOrigin:NSMakePoint(round(NSMidX(r) - NSWidth(self.frame) / 2), NSMinY(r) + 48)];
+    NSScreen *screen = NSScreen.screens.firstObject;
+    if (!screen)
+        return;
+    NSRect r = screen.visibleFrame;
+    CGFloat w = v.message ? ceil(textWidth(v.message, 12, NSFontWeightMedium)) + 64 : 218;
+    [self setFrame:NSMakeRect(NSMaxX(r) - w - 16, NSMaxY(r) - 54, w, 40) display:YES];
+    if (!self.visible)
         [self orderFrontRegardless];
-    }
     NSUInteger key = ++_generation;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((v.message ? 1.8 : .82) * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{

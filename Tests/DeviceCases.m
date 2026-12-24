@@ -48,13 +48,13 @@ static NSDictionary *fixture(NSDictionary *changes) {
     [device addEntriesFromDictionary:changes];
     return device;
 }
-// Keep the app's connect, disconnect and rescan paths, without opening an event tap.
+// Check discovery through the real refresh, disconnect and rescan paths.
 @interface ScanApp : App
 - (void)scanAfterTimeout;
 @end
 @implementation ScanApp
 - (void)reconcile {
-    assert(ready == !!pad && !filtering && !tap);
+    assert(!filtering && !tap);
 }
 - (void)scanAfterTimeout {
     loaded = YES;
@@ -62,36 +62,59 @@ static NSDictionary *fixture(NSDictionary *changes) {
     [self refresh:nil];
 }
 @end
-
-static int starts, stops;
-static void fakeCallback(void *d, Frame callback) { assert(d == pad && callback == frame); }
+static int starts, stops, callbacks, removals;
+static int owners(void *d) { return (pads[ExternalPad].device == d) + (pads[BuiltInPad].device == d); }
+static void fakeRegister(void *d, Frame callback) {
+    assert(owners(d) == 1 && callback == frame);
+    callbacks++;
+}
+static void fakeUnregister(void *d, Frame callback) {
+    assert(!owners(d) && callback == frame);
+    removals++;
+}
 static void fakeStart(void *d, int mode) {
-    assert(d == pad && mode == 0 && starts == stops);
+    assert(owners(d) == 1 && mode == 0 && callbacks == starts + 1);
     starts++;
 }
 static void fakeStop(void *d, int mode) {
-    assert(d == pad && mode == 0 && starts == stops + 1);
+    assert(!owners(d) && mode == 0 && removals == stops + 1);
     stops++;
 }
 static ScanApp *scanner;
+static void expectPads(uint64_t external, uint64_t builtIn) {
+    assert(pads[ExternalPad].target == external && pads[BuiltInPad].target == builtIn);
+    assert(starts - stops == !!external + !!builtIn);
+    for (int k = 0; k < PadCount; k++) {
+        PadState *p = &pads[k];
+        assert(!!p->target == !!p->device && !!p->device == !!p->devices);
+        if (p->device) {
+            assert([inventory[fakeService(p->device) - 1][@"entry"] unsignedLongLongValue] == p->target);
+            assert(fakeInternal(p->device) == (k == BuiltInPad));
+        }
+    }
+}
 static void check(NSArray *list, uint64_t expected) {
     inventory = list;
     [scanner scanAfterTimeout];
-    assert(target == expected && !!pad == !!expected);
-    assert(starts - stops == !!expected);
-    if (pad)
-        assert([inventory[fakeService(pad) - 1][@"entry"] unsignedLongLongValue] == expected);
+    expectPads(expected, 0);
 }
 int main(void) {
     @autoreleasepool {
         listDevices = fakeDevices;
         internal = fakeInternal;
         service = fakeService;
-        regFrame = unregFrame = fakeCallback;
+        regFrame = fakeRegister;
+        unregFrame = fakeUnregister;
         startDevice = fakeStart;
         stopDevice = fakeStop;
         scanner = [ScanApp new];
-        NSDictionary *builtIn = fixture(@{@"internal" : @YES, @"entry" : @101});
+        NSDictionary *builtIn = fixture(@{
+            @"internal" : @YES,
+            @"Transport" : @"FIFO",
+            @"VendorID" : @0,
+            @"entry" : @101,
+            @"ActuationSupported" : @NO
+        });
         NSDictionary *mouse = fixture(@{
             @"HIDPointerAccelerationType" : @"HIDMouseAcceleration",
             @"Product" : @"Magic Trackpad",
@@ -103,12 +126,37 @@ int main(void) {
               @"VendorID" : @0x05ac,
               @"Product" : @"Magic Trackpad",
               @"entry" : @202});
-        check(@[ builtIn, mouse ], 0);
-        check(@[ builtIn, mouse, renamed, usb ], 201);
+        inventory = @[ builtIn, mouse ];
+        [scanner scanAfterTimeout];
+        expectPads(0, 101);
+        assert(!pads[BuiltInPad].canPulse);
+        inventory = @[ builtIn, mouse, renamed, usb ];
+        discoverPads();
+        expectPads(201, 101);
+        assert(pads[ExternalPad].canPulse && starts == 2 && stops == 0);
+        discoverPads();
+        assert(starts == 2 && stops == 0);
+        detachPad(&pads[ExternalPad]);
+        expectPads(0, 101);
+        discoverPads();
+        expectPads(201, 101);
+        detachPad(&pads[BuiltInPad]);
+        expectPads(201, 0);
+        discoverPads();
+        expectPads(201, 101);
+        assert(starts == 4 && stops == 2);
+        [scanner connect:scanner];
+        expectPads(201, 101);
+        assert(starts == 6 && stops == 4);
         check(@[], 0);
         check(@[ usb, renamed ], 202);
-        [scanner connect:nil];
-        assert(target == 202 && starts == 3 && stops == 2);
+        check(@[ fixture(
+                  @{@"internal" : @YES,
+                    @"HIDPointerAccelerationType" : @"HIDMouseAcceleration"}) ],
+              0);
+        inventory = @[ builtIn, fixture(@{@"entry" : @101}), usb ];
+        [scanner scanAfterTimeout];
+        expectPads(202, 101);
         check(@[ fixture(@{@"Transport" : @"BluetoothLowEnergy", @"entry" : @303}) ], 303);
         check(@[ fixture(@{@"Product" : @"Desk Trackpad", @"entry" : @404}) ], 404);
         check(@[ fixture(@{@"VendorID" : @0x9999, @"Product" : @"Magic Trackpad"}) ], 0);
@@ -135,9 +183,10 @@ int main(void) {
         usageOnly[@"HIDPointerAccelerationType"] = @"HIDMouseAcceleration";
         check(@[ usageOnly ], 0);
         [scanner disconnect];
-        assert(starts == stops && !devices && !pad && !target);
-        puts("PASS renamed, unnamed and reconnected external trackpads, USB/Bluetooth, mouse and internal "
-             "exclusions");
+        expectPads(0, 0);
+        assert(starts == stops && callbacks == removals);
+        puts("PASS concurrent built-in and USB/Bluetooth pads, rename, rescan, independent reconnect, "
+             "duplicates and non-trackpad exclusions");
     }
     return 0;
 }

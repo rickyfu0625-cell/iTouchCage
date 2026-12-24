@@ -5,14 +5,14 @@ typedef struct {
     EdgeAction action;
     int steps;
     double changed;
+    PadState *owner;
+    BOOL haptics;
 } LevelRequest;
-static EdgeGesture gesture;
-static EdgeLayout activeLayout;
 static LevelRequest request;
 static uint64_t nextStroke;
 static BOOL workerScheduled;
 static dispatch_queue_t levelQueue;
-static void (^levelFeedback)(EdgeAction, LevelStatus, double);
+static void (^levelFeedback)(LevelRequest, LevelStatus, double, BOOL, BOOL);
 static void pumpLevels(void);
 
 static void signalLevelsLocked(void) {
@@ -23,51 +23,69 @@ static void signalLevelsLocked(void) {
         pumpLevels();
     });
 }
-static void cancelLevelsLocked(void) {
-    if (!request.id)
+static void cancelLevelsLocked(PadState *ctx) {
+    if (!request.id || request.owner != ctx)
         return;
+    liveStroke = 0;
     request = (LevelRequest){0};
     signalLevelsLocked();
 }
-static void configureLevelsLocked(EdgeLayout config, BOOL reset) {
-    if (reset || !sameLayout(config, activeLayout)) {
-        if (config.enabled && !levelQueue)
-            levelQueue = dispatch_queue_create("org.itouchcage.levels", DISPATCH_QUEUE_SERIAL);
-        activeLayout = config;
-        gesture = (EdgeGesture){.phase = (current.count || current.invalid) ? WaitForLift : GestureIdle};
-        current.adjusting = ProtectOnly;
-        current.controlScroll = NO;
-        cancelLevelsLocked();
-    }
+static void configureLevelsLocked(PadState *ctx, EdgeLayout config, BOOL reset) {
+    if (!reset && sameLayout(config, ctx->layout))
+        return;
+    if (config.enabled && !levelQueue)
+        levelQueue = dispatch_queue_create("org.itouchcage.levels", DISPATCH_QUEUE_SERIAL);
+    ctx->layout = config;
+    Contacts *c = &ctx->contacts;
+    ctx->gesture = (EdgeGesture){.phase = (c->count || c->invalid) ? WaitForLift : GestureIdle};
+    c->adjusting = ProtectOnly;
+    c->controlScroll = NO;
+    cancelLevelsLocked(ctx);
 }
-static void configureLevels(EdgeLayout config, BOOL reset) {
+static void silenceLevels(void) {
     os_unfair_lock_lock(&lock);
-    configureLevelsLocked(config, reset);
+    for (int i = 0; i < PadCount; i++)
+        configureLevelsLocked(&pads[i], (EdgeLayout){0}, NO);
     os_unfair_lock_unlock(&lock);
 }
-static void observeControlsLocked(Contacts *c) {
-    if (!activeLayout.enabled)
+static void observeControlsLocked(PadState *ctx, Contacts *c) {
+    if (!ctx->layout.enabled)
         return;
-    int delta = trackGesture(&gesture, c, margin, activeLayout);
+    EdgeGesture *g = &ctx->gesture;
+    int delta = trackGesture(g, c, ctx->margin, ctx->layout);
     if (c->count >= 3 || c->invalid)
-        gesture.claimed = NO;
-    c->controlScroll = gesture.claimed;
-    if (c->controlScroll || (!c->count && current.controlScroll)) {
+        g->claimed = NO;
+    c->controlScroll = g->claimed;
+    if (c->controlScroll || (!c->count && ctx->contacts.controlScroll)) {
         c->clickUntil = fmax(c->clickUntil, c->frameTime + .13);
         c->centerTapThrough = 0;
     }
-    if (gesture.phase != BothDown && gesture.phase != Adjusting) {
-        cancelLevelsLocked();
+    if (g->phase != Armed && g->phase != Adjusting) {
+        cancelLevelsLocked(ctx);
         return;
     }
+    // A stationary hand on the other pad cannot cancel or own an adjustment.
+    // Once movement is accepted, only its originating pad may write until lift.
+    if (request.id && request.owner != ctx) {
+        if (!delta)
+            return;
+        if (request.owner->gesture.phase == Adjusting && c->frameTime - request.changed < .4) {
+            cancelGesture(g);
+            return;
+        }
+        cancelGesture(&request.owner->gesture);
+        cancelLevelsLocked(request.owner);
+    }
     if (!request.id) {
-        request = (LevelRequest){++nextStroke, gesture.action, 0, c->frameTime};
-        // Read the base level when both fingers have landed. Nothing is
-        // written until they pass the direction and distance thresholds.
+        // Don't query a monitor for ordinary single-finger palm rests.
+        if (ctx->layout.single && !delta)
+            return;
+        request = (LevelRequest){++nextStroke, g->action, 0, c->frameTime, ctx, ctx->layout.haptics};
+        liveStroke = request.id;
         signalLevelsLocked();
     }
-    if (gesture.phase == Adjusting)
-        c->adjusting = gesture.action;
+    if (g->phase == Adjusting)
+        c->adjusting = g->action;
     if (delta) {
         request.steps += delta;
         request.changed = c->frameTime;
@@ -79,7 +97,7 @@ static double adjustedLevel(EdgeAction action, double base, double previous, int
     double high = fmin(1, base + (action == AdjustVolume ? .18 : .45));
     double floorLevel = action == AdjustBrightness ? .03 : 0;
     double low = fmax(fmin(floorLevel, base), base - .45);
-    return fmin(high, fmax(low, previous + steps * (action == AdjustVolume ? .018 : .026)));
+    return fmin(high, fmax(low, previous + steps / 16.));
 }
 
 typedef struct {
@@ -104,6 +122,7 @@ static void pumpLevels(void) {
             session = (LevelSession){.id = r.id};
             if (r.id) {
                 session.status = beginDevice(&session.device, r.action);
+                session.device.stroke = r.id;
                 session.value = session.device.initial;
             }
         }
@@ -121,23 +140,37 @@ static void pumpLevels(void) {
                 int delta = r.steps - session.applied;
                 session.applied = r.steps;
                 if (now() - r.changed < .20 && !session.reported) {
+                    BOOL changed = NO;
+                    LevelDevice *d = &session.device;
+                    d->systemHUD = NO;
                     if (session.status == LevelOK) {
-                        double value = adjustedLevel(r.action, session.device.initial, session.value, delta);
-                        if (fabs(value - session.value) > .0001) {
-                            session.status = changeDevice(&session.device, value);
-                            if (session.status == LevelOK)
-                                session.value = value;
+                        // Collapse stale samples. One applied notch always means one
+                        // hardware action and at most one tactile response.
+                        int direction = delta > 0 ? 1 : -1;
+                        double value = adjustedLevel(r.action, d->initial, session.value, direction);
+                        if (d->muted && direction > 0)
+                            value = .05;
+                        if (fabs(value - session.value) > .0001 && stillLive(d)) {
+                            d->previous = session.value;
+                            d->applied = value;
+                            session.status = changeDevice(d, value);
+                            if (session.status == LevelOK && unitLevel(d->applied)) {
+                                changed = (d->applied - session.value) * direction > .0001;
+                                session.value = d->applied;
+                            }
                         }
-                        session.nextWrite =
-                            now() + (session.device.backend == ExternalBrightness ? .042 : .020);
+                        session.nextWrite = now() + (d->backend == ExternalBrightness ? .045 : .032);
                     }
                     LevelStatus status = session.status;
                     double shown = session.value;
+                    BOOL nativeHUD = d->systemHUD;
                     session.reported = status != LevelOK;
-                    dispatch_async(dispatch_get_main_queue(), ^{
-                        if (levelFeedback && now() - r.changed < .45)
-                            levelFeedback(r.action, status, shown);
-                    });
+                    if (changed || status != LevelOK) {
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            if (levelFeedback && now() - r.changed < .35)
+                                levelFeedback(r, status, shown, nativeHUD, changed);
+                        });
+                    }
                 }
             }
         }

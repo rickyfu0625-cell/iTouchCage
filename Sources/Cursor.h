@@ -16,6 +16,5 @@ static BOOL cursorPosition(CGPoint *out) {
     CFRelease(e);
     return isfinite(out->x) && isfinite(out->y);
 }
-static double gap(CGPoint a, CGPoint b) { return hypot(a.x - b.x, a.y - b.y); }
 static void clearPin(void) { pin = (EdgePin){0}; }
 static void finishEdge(uint64_t epoch);

@@ -15,7 +15,19 @@ typedef struct {
     uint64_t bus;
     CFTypeRef channel;
     uint16_t maximum;
+    BOOL muted, systemHUD, directOnly;
+    double previous, applied;
+    uint64_t stroke;
 } LevelDevice;
+
+// Invalidated immediately on lift, disable, output cancellation or disconnect.
+// Do not hold the touch lock across any hardware call or wait.
+static _Atomic(uint64_t) liveStroke;
+static BOOL stillLive(const LevelDevice *d) { return d->stroke && d->stroke == liveStroke; }
+static AudioObjectPropertyAddress muteAddress(void) {
+    return (AudioObjectPropertyAddress){kAudioDevicePropertyMute, kAudioDevicePropertyScopeOutput,
+                                        kAudioObjectPropertyElementMain};
+}
 
 static BOOL unitLevel(double value) { return isfinite(value) && value >= 0 && value <= 1; }
 static AudioDeviceID audioOutput(void) {
@@ -31,8 +43,7 @@ static AudioDeviceID audioOutput(void) {
 static LevelStatus checkAudio(AudioDeviceID output) {
     if (!output || output != audioOutput())
         return OutputChanged;
-    AudioObjectPropertyAddress mute = {kAudioDevicePropertyMute, kAudioDevicePropertyScopeOutput,
-                                       kAudioObjectPropertyElementMain};
+    AudioObjectPropertyAddress mute = muteAddress();
     if (AudioObjectHasProperty(output, &mute)) {
         UInt32 value = 0, n = sizeof(value);
         if (AudioObjectGetPropertyData(output, &mute, 0, NULL, &n, &value) || n != sizeof(value))
@@ -47,8 +58,9 @@ static LevelStatus openVolume(LevelDevice *d) {
     if (!d->output)
         return NotSupported;
     LevelStatus status = checkAudio(d->output);
-    if (status != LevelOK)
+    if (status != LevelOK && status != OutputMuted)
         return status;
+    d->muted = status == OutputMuted;
     AudioObjectPropertySelector properties[] = {kAudioHardwareServiceDeviceProperty_VirtualMainVolume,
                                                 kAudioDevicePropertyVolumeScalar};
     for (unsigned i = 0; i < sizeof(properties) / sizeof(*properties); i++) {
@@ -62,7 +74,8 @@ static LevelStatus openVolume(LevelDevice *d) {
         UInt32 n = sizeof(vol);
         if (!AudioObjectGetPropertyData(d->output, &d->address, 0, NULL, &n, &vol) && n == sizeof(vol) &&
             unitLevel(vol)) {
-            d->initial = vol;
+            // The old pre-mute level can be loud. Do not base an upward stroke on it.
+            d->initial = d->muted ? 0 : vol;
             d->backend = SystemVolume;
             return LevelOK;
         }
@@ -201,23 +214,14 @@ static LevelStatus openLevel(LevelDevice *d, EdgeAction action) {
         return openVolume(d);
     return NotSupported;
 }
+#include "SystemLevels.h"
 static LevelStatus writeLevel(LevelDevice *d, double value) {
-    if (!unitLevel(value))
+    if (!unitLevel(value) || !stillLive(d))
         return LevelFailed;
-    if (d->backend == SystemVolume) {
-        LevelStatus state = checkAudio(d->output);
-        if (state != LevelOK)
-            return state;
-        Float32 level = value;
-        return AudioObjectSetPropertyData(d->output, &d->address, 0, NULL, sizeof(level), &level) == noErr
-                   ? LevelOK
-                   : LevelFailed;
-    }
-    if (!d->display || CGMainDisplayID() != d->display || !CGDisplayIsActive(d->display) ||
-        CGDisplayIsAsleep(d->display))
+    if (d->backend == SystemVolume || d->backend == AppleBrightness)
+        return changeSystemLevel(d, value);
+    if (!sameDisplay(d))
         return OutputChanged;
-    if (d->backend == AppleBrightness)
-        return displayAPI.set && !displayAPI.set(d->display, (float)value) ? LevelOK : LevelFailed;
     if (d->backend == ExternalBrightness) {
         io_service_t s = externalBus();
         uint64_t id = 0;
@@ -226,7 +230,12 @@ static LevelStatus writeLevel(LevelDevice *d, double value) {
             IOObjectRelease(s);
         if (!same)
             return OutputChanged;
-        return setLuminance(d, value) ? LevelOK : LevelFailed;
+        if (!d->maximum)
+            return LevelFailed;
+        d->applied = round(value * d->maximum) / d->maximum;
+        if (fabs(d->applied - d->previous) < .0001)
+            return LevelOK;
+        return stillLive(d) && setLuminance(d, d->applied) ? LevelOK : LevelFailed;
     }
     return NotSupported;
 }

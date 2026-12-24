@@ -1,6 +1,6 @@
 // Contact recognition is independent of macOS scroll direction and inertia.
 // All calls here are protected by the existing contact lock.
-typedef enum { GestureIdle, FirstDown, BothDown, Adjusting, WaitForLift } GesturePhase;
+typedef enum { GestureIdle, FirstDown, Armed, Adjusting, WaitForLift } GesturePhase;
 typedef struct {
     GesturePhase phase;
     EdgeSide side;
@@ -36,13 +36,14 @@ static int trackGesture(EdgeGesture *g, const Contacts *c, Margins bounds, EdgeL
         *g = (EdgeGesture){0};
         return 0;
     }
-    if (!layout.enabled || g->phase == WaitForLift || c->count > 2 || c->count != c->edge)
+    if (!layout.enabled || g->phase == WaitForLift || c->count > (layout.single ? 1 : 2) ||
+        c->count != c->edge)
         return cancelGesture(g);
     if (g->phase == GestureIdle) {
         EdgeSide side = sideAt(c->p[0], bounds);
         if (side == SideCount || layout.actions[side] == ProtectOnly)
             return cancelGesture(g);
-        *g = (EdgeGesture){.phase = FirstDown,
+        *g = (EdgeGesture){.phase = layout.single ? Armed : FirstDown,
                            .side = side,
                            .action = layout.actions[side],
                            .down = t,
@@ -67,29 +68,35 @@ static int trackGesture(EdgeGesture *g, const Contacts *c, Margins bounds, EdgeL
             return 0;
         if (c->ids[0] == c->ids[1])
             return cancelGesture(g);
-        g->phase = BothDown;
+        g->phase = Armed;
         g->ids[1] = c->ids[1 - i];
         g->anchor[0] = a;
         g->anchor[1] = c->p[1 - i];
         return 0;
     }
     // A remaining finger, replacement finger or third touch cannot restart it.
-    if (c->count != 2 || c->ids[1 - i] != g->ids[1] || (g->phase == BothDown && t - g->down > .82))
+    if ((!layout.single && (c->count != 2 || c->ids[1 - i] != g->ids[1])) ||
+        (g->phase == Armed && t - g->down > (layout.single ? .50 : .82)))
         return cancelGesture(g);
-    CGPoint b = c->p[1 - i];
+    CGPoint b = layout.single ? a : c->p[1 - i];
     BOOL side = g->side < 2;
     // Work in units of pad height so the two axes feel alike on a Magic Trackpad.
     double u[2], v[2];
     for (int k = 0; k < 2; k++) {
         CGPoint p = k == 0 ? a : b;
-        double x = (p.x - g->anchor[k].x) * 1.4, y = p.y - g->anchor[k].y;
+        CGPoint start = g->anchor[layout.single ? 0 : k];
+        double x = (p.x - start.x) * 1.4, y = p.y - start.y;
         u[k] = side ? y : x;
         v[k] = side ? x : y;
     }
     double along = (u[0] + u[1]) * .5, across = fmax(fabs(v[0]), fabs(v[1]));
     if (across > .062 || fabs(u[0] - u[1]) > .060 || (u[0] * u[1] < 0 && fabs(u[0] - u[1]) > .032))
         return cancelGesture(g);
-    double threshold = g->phase == BothDown ? .055 : .033;
+    // Require more deliberate motion for one finger. A stationary palm, a short
+    // tap, and a stroke arriving from the center never acquire the control.
+    if (layout.single && across > .035 && across >= fabs(along) * .7)
+        return cancelGesture(g);
+    double threshold = g->phase == Armed ? (layout.single ? .068 : .055) : .048;
     if (fabs(along) < threshold || fmin(fabs(u[0]), fabs(u[1])) < .6 * threshold || u[0] * u[1] <= 0 ||
         across > fabs(along) * .70)
         return 0;
@@ -97,6 +104,6 @@ static int trackGesture(EdgeGesture *g, const Contacts *c, Margins bounds, EdgeL
     g->claimed = YES;
     g->anchor[0] = a;
     g->anchor[1] = b;
-    int ticks = 1 + (int)floor((fabs(along) - threshold) / .033);
+    int ticks = 1 + (int)floor((fabs(along) - threshold) / .048);
     return (along > 0 ? 1 : -1) * MIN(ticks, 3);
 }

@@ -8,9 +8,9 @@ static int contactIndex(const Contacts *c, int id) {
     return -1;
 }
 static BOOL atEdge(const Contacts *c, int i) { return !!(c->edgeMask & (1u << i)); }
-static void markContact(Contacts *n, const Contacts *old, int id, CGPoint p, double t) {
+static void markContact(Contacts *n, const Contacts *old, int id, CGPoint p, double t, Margins bounds) {
     const int i = n->count++;
-    const BOOL edge = inBand(p, margin);
+    const BOOL edge = inBand(p, bounds);
     n->p[i] = p;
     n->ident = n->ids[i] = id;
     if (edge) {
