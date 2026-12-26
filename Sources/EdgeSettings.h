@@ -7,13 +7,21 @@ typedef struct {
     BOOL single, haptics;
 } EdgeLayout;
 
-static NSString *sideName(int side) { return (@[ @"左侧", @"右侧", @"上沿", @"下沿" ])[side]; }
-static NSString *actionName(EdgeAction action) { return (@[ @"仅防误触", @"亮度", @"音量" ])[action]; }
+static NSString *sideName(int side) {
+    static NSString *const names[SideCount] = {@"左侧", @"右侧", @"上沿", @"下沿"};
+    return side >= 0 && side < SideCount ? names[side] : @"";
+}
+static NSString *actionName(EdgeAction action) {
+    static NSString *const names[ActionCount] = {@"仅防误触", @"亮度", @"音量"};
+    return action >= 0 && action < ActionCount ? names[action] : names[ProtectOnly];
+}
 static NSString *actionSymbol(EdgeAction action) {
-    return (@[ @"shield", @"sun.max.fill", @"speaker.wave.2.fill" ])[action];
+    static NSString *const symbols[ActionCount] = {@"shield", @"sun.max.fill", @"speaker.wave.2.fill"};
+    return action >= 0 && action < ActionCount ? symbols[action] : symbols[ProtectOnly];
 }
 static NSString *actionKey(int side) {
-    return (@[ @"LeftAction", @"RightAction", @"TopAction", @"BottomAction" ])[side];
+    static NSString *const keys[SideCount] = {@"LeftAction", @"RightAction", @"TopAction", @"BottomAction"};
+    return keys[side];
 }
 static BOOL sameLayout(EdgeLayout a, EdgeLayout b) {
     return a.enabled == b.enabled && a.single == b.single && a.haptics == b.haptics &&
@@ -27,6 +35,9 @@ typedef struct {
     int width[SideCount];
     EdgeLayout layout;
 } PadOptions;
+static BOOL protectsEdges(PadOptions p) {
+    return p.enabled && (p.width[LeftSide] || p.width[RightSide] || p.width[TopSide] || p.width[BottomSide]);
+}
 
 // Preserve the 2.8 external keys so an upgrade or rollback needs no destructive migration.
 // Enabled remains the separate app-wide pause switch. No Bluetooth name or serial is stored.
@@ -59,15 +70,20 @@ static PadOptions readOptions(NSUserDefaults *prefs, PadKind kind) {
     }
     return p;
 }
+// A continuous slider should only write the one key that actually changed.
+static void storeNumber(NSUserDefaults *prefs, NSString *key, NSNumber *value) {
+    if (![value isEqual:[prefs objectForKey:key]])
+        [prefs setObject:value forKey:key];
+}
 static void saveOptions(NSUserDefaults *prefs, PadKind kind, PadOptions p) {
-    [prefs setBool:p.enabled forKey:padKey(kind, @"PadEnabled")];
-    [prefs setBool:p.motion forKey:padKey(kind, @"FilterMotion")];
-    [prefs setBool:p.layout.enabled forKey:padKey(kind, @"EdgeControls")];
-    [prefs setBool:p.layout.single forKey:padKey(kind, @"SingleFinger")];
-    [prefs setBool:p.layout.haptics forKey:padKey(kind, @"Haptics")];
+    storeNumber(prefs, padKey(kind, @"PadEnabled"), @(p.enabled));
+    storeNumber(prefs, padKey(kind, @"FilterMotion"), @(p.motion));
+    storeNumber(prefs, padKey(kind, @"EdgeControls"), @(p.layout.enabled));
+    storeNumber(prefs, padKey(kind, @"SingleFinger"), @(p.layout.single));
+    storeNumber(prefs, padKey(kind, @"Haptics"), @(p.layout.haptics));
     for (int i = 0; i < SideCount; i++) {
-        [prefs setInteger:p.width[i] forKey:padKey(kind, widthKey(i))];
-        [prefs setInteger:p.layout.actions[i] forKey:padKey(kind, actionKey(i))];
+        storeNumber(prefs, padKey(kind, widthKey(i)), @(p.width[i]));
+        storeNumber(prefs, padKey(kind, actionKey(i)), @(p.layout.actions[i]));
     }
 }
 typedef struct {

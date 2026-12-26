@@ -218,6 +218,26 @@ int main() {
             assert(!click(kCGEventLeftMouseDown));
             assert(!click(kCGEventLeftMouseUp));
         }
+        // Start inertia normally, then take over with a new edge control.
+        // Only a client that received momentum should see a zero-delta end.
+        for (int started = 0; started <= 1; started++) {
+            reset();
+            testContacts[0] = finger(31, .4, .3);
+            testContacts[1] = finger(32, .5, .5);
+            sendFrame(2);
+            assert(sendWheel(kCGScrollPhaseBegan, 0, fixturePad->target));
+            assert(sendWheel(kCGScrollPhaseEnded, 0, fixturePad->target));
+            fixturePad->contacts.controlScroll = !started;
+            assert(sendWheel(0, kCGMomentumScrollPhaseBegin, fixturePad->target) == started);
+            fixturePad->contacts.controlScroll = YES;
+            assert(!sendWheel(0, kCGMomentumScrollPhaseContinue, fixturePad->target));
+            fixturePad->contacts.controlScroll = NO;
+            assert(!sendWheel(0, kCGMomentumScrollPhaseContinue, fixturePad->target));
+            assert(sendWheel(0, kCGMomentumScrollPhaseEnd, fixturePad->target) == started);
+            if (started)
+                assert(!CGEventGetIntegerValueField(scroll, kCGScrollWheelEventPointDeltaAxis1));
+            assert(!fixturePad->wheel.valid);
+        }
         printf("PASS %d checks on wheel packets. Edge-only scroll including inertia blocked. Simultaneous "
                "palms, center taps, drag identity, mixed crossings and other-device inputs OK.\n",
                packets);

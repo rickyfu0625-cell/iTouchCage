@@ -13,6 +13,7 @@ static Float32 volume, luminance;
 static int volumeWrites, muteWrites, displayWrites, packets, lastKey, pulses;
 static BOOL writable, autoUnmute, refuse, stale, swapped, readFailure, failMute, delayed, allowKeys;
 static BOOL changeOnMute, invalidate, builtin, asleep;
+static BOOL restoreAfterQuietRead, restoreOnUnmute, liftDuringOutputRead;
 static uint32_t online;
 static CGDirectDisplayID screen;
 static CGEventFlags held;
@@ -28,14 +29,18 @@ static void resetLevels(void) {
     online = 1;
     autoUnmute = refuse = stale = swapped = readFailure = failMute = delayed = NO;
     changeOnMute = invalidate = asleep = NO;
+    restoreAfterQuietRead = restoreOnUnmute = liftDuringOutputRead = NO;
     held = 0;
 }
+static void cancelStroke(void);
 static OSStatus getProperty(AudioObjectID o, const AudioObjectPropertyAddress *p, UInt32 n, const void *q,
                             UInt32 *size, void *out) {
     assert(n == 0 && !q && *size == 4);
     if (p->mSelector == kAudioHardwarePropertyDefaultOutputDevice) {
         assert(o == kAudioObjectSystemObject);
         *(AudioDeviceID *)out = output;
+        if (liftDuringOutputRead)
+            cancelStroke();
     } else if (p->mSelector == kAudioDevicePropertyMute) {
         assert(o == 1001);
         *(UInt32 *)out = muted;
@@ -44,6 +49,8 @@ static OSStatus getProperty(AudioObjectID o, const AudioObjectPropertyAddress *p
         if (readFailure)
             return -1;
         *(Float32 *)out = volume;
+        if (restoreAfterQuietRead && volumeWrites)
+            volume = .9;
     }
     return noErr;
 }
@@ -118,6 +125,7 @@ static void captureKey(CGEventTapLocation location, CGEventRef event) {
 #define main dormantMain
 #include "Guard.m"
 #undef main
+static void cancelStroke(void) { liveStroke = 0; }
 
 static OSStatus setProperty(AudioObjectID o, const AudioObjectPropertyAddress *p, UInt32 n, const void *q,
                             UInt32 size, const void *data) {
@@ -130,6 +138,8 @@ static OSStatus setProperty(AudioObjectID o, const AudioObjectPropertyAddress *p
         muted = 0;
         if (changeOnMute)
             output = 1002;
+        if (restoreOnUnmute)
+            volume = .9;
     } else {
         Float32 v = *(Float32 *)data;
         assert(unitLevel(v));

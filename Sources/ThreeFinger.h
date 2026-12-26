@@ -48,10 +48,14 @@ static BOOL routeThree(PadState *ctx, CGEventType type, CGEventRef event, uint64
     if (type == kCGEventLeftMouseDown) {
         disarmDrag(ctx);
         if (*from && *from == ctx->target && c.count >= 3 && !c.invalid && nativeDragEvent(event) &&
-            CGEventGetIntegerValueField(event, kCGMouseEventSubtype) == 3) {
-            ctx->drag =
-                (DragLink){YES,  block,  !block, 3, CGEventGetIntegerValueField(event, kCGMouseEventNumber),
-                           time, c.epoch};
+            CGEventGetIntegerValueField(event, kCGMouseEventSubtype) == NSEventSubtypeTouch) {
+            ctx->drag = (DragLink){.active = YES,
+                                   .paused = block,
+                                   .everInside = !block,
+                                   .subtype = NSEventSubtypeTouch,
+                                   .number = CGEventGetIntegerValueField(event, kCGMouseEventNumber),
+                                   .last = time,
+                                   .epoch = c.epoch};
             if (!block)
                 noteDragMembers(ctx, c);
         }

@@ -54,6 +54,7 @@ Click any edge label or strip to set its width and action. Choose amber for brig
 - **Keep the pointer still.** During a one-finger adjustment, drifting into the center stops the adjustment. Lift and touch the center again to move the pointer.
 - **Check the result.** Two-finger gestures prefer system indicators for volume and a single built-in display. One-finger gestures adjust the device directly and show a compact readout on macOS 26 and later. Direct external brightness and quiet unmuting may also use this readout.
 - **Feel each step.** A successful change requests a single firm tap on the trackpad in use. Toggle feedback under **⋯**. Feedback depends on hardware and OS support. System click settings are unchanged.
+- **At a limit.** Pushing past the maximum or minimum gives one tap and a brief on-screen message. Continuing in the same direction does not cause continuous vibration. Reverse to adjust immediately. If the message says **抬手再滑可继续调节**, lift and swipe again to continue past the per-gesture cap.
 
 ## How gestures work
 
@@ -86,6 +87,8 @@ Check for a nonzero width and an assigned action. Choose **单指** or **双指*
 
 Brightness follows the main display. If the main display is the only external monitor and it can be identified unambiguously, the app can also try DDC/CI hardware control. Check the monitor and adapter for support. Volume follows the current output. Increasing it while muted first sets and checks a quiet level of about 5% before clearing mute. Decreasing keeps mute on. Start again after an output change.
 
+If you change the volume or brightness using the keyboard or Control Center during a gesture, the app stops that adjustment when it detects the change. Lift your fingers and swipe again to continue from the new level.
+
 </details>
 
 ## Privacy and license
@@ -106,6 +109,8 @@ sh Scripts/package.sh
 ```
 
 The universal app, ZIP and checksum are written to `build/`. Tests use in-memory input, simulated brightness and audio devices and an off-screen window. They do not require a trackpad or Accessibility access. Verify physical gestures, macOS indicators and haptic feedback on the target hardware.
+
+Run `sh Tests/run.sh --sanitize` to check for memory errors and undefined behavior. Run `sh Tests/run.sh --thread` separately to check for data races, including simultaneous input from both pads, settings changes and delayed feedback.
 
 For a personal build, run `sh Scripts/build.sh --local` with an Apple Development identity. Use `ITC_SIGN_IDENTITY` to select one if needed. The script writes to `Local/Signed/` and checks the designated requirement of an existing Apple-signed copy in `~/Applications`. Keep the same identity and install location for updates. Local signed builds are excluded from default packaging.
 

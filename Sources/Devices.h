@@ -61,7 +61,7 @@ static void discoverPads(void) {
 static void applyPadOptions(PadState *ctx, PadOptions options, BOOL running) {
     Margins m = marginsFromControls(options.width[0] / 100., options.width[1] / 100., options.width[2] / 100.,
                                     options.width[3] / 100.);
-    BOOL activated = options.enabled && (m.left || m.right || m.top || m.bottom);
+    BOOL activated = protectsEdges(options);
     BOOL modeChanged = ctx->enabled != activated || ctx->motion != options.motion;
     if (modeChanged)
         resetRouting(ctx);

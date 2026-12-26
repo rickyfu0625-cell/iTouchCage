@@ -28,6 +28,7 @@ static CGError pointDisplay(CGPoint pt, uint32_t cap, CGDirectDisplayID *display
 #define CGWarpMouseCursorPosition captureWarp
 #define CGEventSourceButtonState(src, button) false
 #include "OutputFixtures.h"
+#include "LevelWorkerFixture.h"
 static LevelStatus openFake(LevelDevice *d, EdgeAction a) {
     if (a == AdjustVolume)
         return openVolume(d);
@@ -35,18 +36,6 @@ static LevelStatus openFake(LevelDevice *d, EdgeAction a) {
     d->display = screen;
     d->initial = luminance;
     return LevelOK;
-}
-static void idle(void) {
-    for (int i = 0; i < 12; i++) {
-        dispatch_sync(levelQueue, ^{
-                      });
-        os_unfair_lock_lock(&lock);
-        BOOL done = !workerScheduled;
-        os_unfair_lock_unlock(&lock);
-        if (done)
-            return;
-    }
-    assert(0);
 }
 static void glide(PadState *ctx, EdgeSide side, BOOL protection, BOOL spill) {
     resetRouting(ctx);
@@ -71,7 +60,7 @@ static void glide(PadState *ctx, EdgeSide side, BOOL protection, BOOL spill) {
             f.y = side == TopSide ? .96 : .04;
         }
         frame(ctx->device, &f, 1, 0, 0);
-        idle();
+        settleLevels();
         if (!j)
             continue;
         CGPoint attempted =
@@ -98,7 +87,7 @@ static void glide(PadState *ctx, EdgeSide side, BOOL protection, BOOL spill) {
     uint64_t key = pin.epoch;
     CGPoint before = pointer;
     frame(ctx->device, NULL, 0, 0, 0);
-    idle();
+    settleLevels();
     finishEdge(key);
     if (!CGPointEqualToPoint(pointer, before) || !CGPointEqualToPoint(pointer, anchor))
         releases++;
@@ -117,7 +106,7 @@ static void glide(PadState *ctx, EdgeSide side, BOOL protection, BOOL spill) {
     assert(dispatchInput(kCGEventMouseMoved, move, ctx->target, now()) == move &&
            CGPointEqualToPoint(CGEventGetLocation(move), fresh));
     frame(ctx->device, NULL, 0, 0, 0);
-    idle();
+    settleLevels();
     CFRelease(move);
     CFRelease(source);
 }
@@ -158,7 +147,7 @@ int main(void) {
             }
         }
         silenceLevels();
-        idle();
+        settleLevels();
         endRebase();
         printf("20 strokes, actual writes (simulated)=%d media packets=%d out-of-place warps=%d drift=%d bad "
                "releases=%d\n",

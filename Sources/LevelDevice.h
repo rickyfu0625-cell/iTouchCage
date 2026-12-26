@@ -4,7 +4,20 @@
 
 // All device access happens on one serial queue. Bind a gesture to the output
 // it started on so a hot plug cannot redirect an in-flight adjustment.
-typedef NS_ENUM(int, LevelStatus) { LevelOK, NotSupported, OutputChanged, OutputMuted, LevelFailed };
+typedef NS_ENUM(int, LevelStatus) {
+    LevelOK,
+    NotSupported,
+    OutputChanged,
+    OutputMuted,
+    LevelFailed,
+    LevelChanged,
+    LevelMinimum,
+    LevelMaximum,
+    StrokeLimit
+};
+static BOOL isLevelLimit(LevelStatus status) {
+    return status == LevelMinimum || status == LevelMaximum || status == StrokeLimit;
+}
 typedef NS_ENUM(int, LevelBackend) { NoControl, SystemVolume, AppleBrightness, ExternalBrightness };
 typedef struct {
     LevelBackend backend;
@@ -15,6 +28,7 @@ typedef struct {
     uint64_t bus;
     CFTypeRef channel;
     uint16_t maximum;
+    double luminanceReadAt;
     BOOL muted, systemHUD, directOnly;
     double previous, applied;
     uint64_t stroke;
@@ -114,7 +128,7 @@ static uint8_t packetXor(uint8_t initial, const uint8_t *data, size_t n) {
     return initial;
 }
 static BOOL readLuminancePacket(LevelDevice *d, const uint8_t *reply, size_t size) {
-    if (size != 11 || reply[0] != 0x6e || (reply[1] & 0x7f) != 8 || reply[2] != 0x02 || reply[3] != 0 ||
+    if (!reply || size != 11 || reply[0] != 0x6e || reply[1] != 0x88 || reply[2] != 0x02 || reply[3] != 0 ||
         reply[4] != 0x10 || reply[5] != 0 || packetXor(0x50, reply, size) != 0)
         return NO;
     uint16_t maximum = reply[6] * 256 + reply[7], value = reply[8] * 256 + reply[9];
@@ -126,14 +140,20 @@ static BOOL readLuminancePacket(LevelDevice *d, const uint8_t *reply, size_t siz
 }
 static BOOL getLuminance(LevelDevice *d) {
     for (int variant = 0; variant < 2; variant++) {
+        if (!stillLive(d))
+            return NO;
         uint8_t request[] = {0x82, 0x01, 0x10, 0}, reply[11] = {0};
         request[3] = packetXor(variant ? 0x6e : 0x6e ^ 0x51, request, 3);
         if (displayAPI.send(d->channel, 0x37, 0x51, request, sizeof(request)))
             continue;
         usleep(65000);
+        if (!stillLive(d))
+            return NO;
         if (!displayAPI.read(d->channel, 0x37, 0, reply, sizeof(reply)) &&
-            readLuminancePacket(d, reply, sizeof(reply)))
+            readLuminancePacket(d, reply, sizeof(reply))) {
+            d->luminanceReadAt = now();
             return YES;
+        }
     }
     return NO;
 }
@@ -149,7 +169,7 @@ static io_service_t externalBus(void) {
     // Avoid guessing which monitor to change if several are attached.
     CGDirectDisplayID list[16];
     uint32_t count = 0, external = 0;
-    if (CGGetOnlineDisplayList(16, list, &count) != kCGErrorSuccess || count == 16)
+    if (CGGetOnlineDisplayList(16, list, &count) != kCGErrorSuccess || count >= 16)
         return IO_OBJECT_NULL;
     for (unsigned i = 0; i < count; i++)
         if (!CGDisplayIsBuiltin(list[i]))
@@ -207,7 +227,9 @@ static void closeLevel(LevelDevice *d) {
     *d = (LevelDevice){0};
 }
 static LevelStatus openLevel(LevelDevice *d, EdgeAction action) {
+    uint64_t stroke = d->stroke;
     closeLevel(d);
+    d->stroke = stroke;
     if (action == AdjustBrightness)
         return openBrightness(d);
     if (action == AdjustVolume)
@@ -215,24 +237,64 @@ static LevelStatus openLevel(LevelDevice *d, EdgeAction action) {
     return NotSupported;
 }
 #include "SystemLevels.h"
+// DDC displays expose integer notches. Use the same rounding for deciding
+// whether a step is possible as for sending it to the monitor.
+static double deviceLevel(const LevelDevice *d, double value) {
+    return d->backend == ExternalBrightness && d->maximum ? round(value * d->maximum) / d->maximum : value;
+}
+static BOOL sameExternalDisplay(const LevelDevice *d) {
+    if (!sameDisplay(d))
+        return NO;
+    io_service_t s = externalBus();
+    uint64_t id = 0;
+    BOOL same = s && IORegistryEntryGetRegistryEntryID(s, &id) == KERN_SUCCESS && id == d->bus;
+    if (s)
+        IOObjectRelease(s);
+    return same && sameDisplay(d);
+}
+// A blocked step must never send a media key or request a volume/brightness
+// write. Verify that the last measured endpoint still belongs to this output.
+static LevelStatus confirmLimit(LevelDevice *d, double expected, double movement) {
+    double actual = 0;
+    if (d->backend == ExternalBrightness) {
+        if (!sameExternalDisplay(d))
+            return OutputChanged;
+        // Opening the monitor may already have sampled this very movement.
+        if (d->luminanceReadAt >= movement && d->initial == expected)
+            return LevelOK;
+        LevelDevice sample = *d; // Preserve the starting level and the stroke limits.
+        if (!getLuminance(&sample) || sample.maximum != d->maximum)
+            return LevelFailed;
+        if (!sameDisplay(d))
+            return OutputChanged;
+        actual = sample.initial;
+    } else if (d->backend == SystemVolume || d->backend == AppleBrightness) {
+        LevelStatus status = readSystemLevel(d, &actual);
+        if (status == OutputMuted && expected <= .0001) {
+            // Some outputs publish mute one frame after the scalar reaches zero.
+            d->muted = YES;
+            return LevelOK;
+        }
+        if (status != LevelOK)
+            return status;
+        if (d->muted)
+            return LevelChanged;
+    } else {
+        return NotSupported;
+    }
+    return fabs(actual - expected) <= .0001 ? LevelOK : LevelChanged;
+}
 static LevelStatus writeLevel(LevelDevice *d, double value) {
     if (!unitLevel(value) || !stillLive(d))
         return LevelFailed;
     if (d->backend == SystemVolume || d->backend == AppleBrightness)
         return changeSystemLevel(d, value);
-    if (!sameDisplay(d))
-        return OutputChanged;
     if (d->backend == ExternalBrightness) {
-        io_service_t s = externalBus();
-        uint64_t id = 0;
-        BOOL same = s && IORegistryEntryGetRegistryEntryID(s, &id) == KERN_SUCCESS && id == d->bus;
-        if (s)
-            IOObjectRelease(s);
-        if (!same)
+        if (!sameExternalDisplay(d))
             return OutputChanged;
         if (!d->maximum)
             return LevelFailed;
-        d->applied = round(value * d->maximum) / d->maximum;
+        d->applied = deviceLevel(d, value);
         if (fabs(d->applied - d->previous) < .0001)
             return LevelOK;
         return stillLive(d) && setLuminance(d, d->applied) ? LevelOK : LevelFailed;

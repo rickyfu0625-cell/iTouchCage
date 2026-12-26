@@ -17,8 +17,10 @@ static BOOL confirmedContinuation(uint64_t id, uint64_t selected, BOOL pointer, 
         return NO;
     }
     if (!motionSource.active || epoch != motionSource.epoch || !freshOneFinger ||
-        now - motionSource.last > .065 || now < motionSource.last)
+        now - motionSource.last > .065 || now < motionSource.last) {
+        motionSource = (MotionSource){0};
         return NO;
+    }
     motionSource.last = now;
     return YES;
 }

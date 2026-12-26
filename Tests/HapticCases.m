@@ -73,10 +73,12 @@ int main(void) {
         }
         prepare(BuiltInPad);
         assert(!shouldPulse(request, LevelOK, NO, now()));
+        assert(shouldPulse(request, LevelMinimum, NO, now()) && shouldPulse(request, LevelMaximum, NO, now()));
         assert(!shouldPulse(request, OutputChanged, YES, now()));
         assert(!shouldPulse(request, LevelOK, YES, request.changed + .25));
         request.haptics = NO;
         assert(!shouldPulse(request, LevelOK, YES, now()));
+        assert(!shouldPulse(request, LevelMaximum, NO, now()));
         assert(!strongTap(actuator, request, expected));
         assert(creates == 8 && firings == 8);
         prepare(BuiltInPad);

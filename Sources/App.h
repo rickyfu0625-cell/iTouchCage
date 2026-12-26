@@ -1,6 +1,14 @@
 #import "Mark.h"
 #import <ServiceManagement/ServiceManagement.h>
 
+static BOOL canFilterEvents(void) {
+    // With per-app Accessibility grants, AXIsProcessTrusted can be true
+    // for a single app. Check system event access on those releases.
+    if (@available(macOS 27.3, *))
+        return CGPreflightPostEventAccess();
+    return AXIsProcessTrusted() != 0;
+}
+
 static int displayArea(PadState *ctx, Contacts c) {
     if (!c.count)
         return 0;
@@ -41,10 +49,15 @@ static int displayArea(PadState *ctx, Contacts c) {
     NSStatusItem *tray;
     NSMenuItem *summary, *toggleItem, *loginItem, *permissionItem, *trayPads[PadCount];
     BOOL loaded, started, wanted, authorized, problem;
+    BOOL asleep, sessionInactive;
+    NSTimer *healthTimer, *previewTimer;
     double nativeIndicatorUntil;
     EdgeAction nativeAction;
     uint64_t nativeStroke;
-    double checkAt, retryAt, scanAt, lastDrawnFrame;
+    double retryAt, scanAt, lastDrawnFrame;
+    CGPoint drawnPoints[MaxContacts];
+    int drawnCount;
+    uint16_t drawnEdges;
     int lastArea;
     PadKind selected;
     PadOptions configs[PadCount];
@@ -67,6 +80,7 @@ static int displayArea(PadState *ctx, Contacts c) {
     [win makeKeyAndOrderFront:nil];
     if (win.miniaturized)
         [win deminiaturize:nil];
+    [self updatePreviewTimer];
     [self refresh:nil];
 }
 - (BOOL)applicationShouldHandleReopen:(NSApplication *)a hasVisibleWindows:(BOOL)b {
@@ -83,6 +97,8 @@ static int displayArea(PadState *ctx, Contacts c) {
         return;
     if (shouldPulse(r, state, changed, now()))
         deliverPulse(r);
+    if (isLevelLimit(state))
+        nativeIndicatorUntil = 0; // A reversal must replace the stop message immediately.
     if (r.single && !native && changed && state == LevelOK && directIndicator(r.action, value)) {
         [levelPanel orderOut:nil];
         return;
@@ -197,13 +213,20 @@ static int displayArea(PadState *ctx, Contacts c) {
         detachPad(&pads[i]);
     failed = NO;
 }
-- (void)connect:(id)obj {
-    if (obj)
-        [self disconnect];
+- (void)scanPads {
+    uint64_t prior = pads[selected].target;
     if (loaded)
         discoverPads();
     scanAt = now() + 4;
-    checkAt = now() + 1;
+    if (pads[selected].target != prior)
+        lastDrawnFrame = -1;
+}
+- (void)connect:(id)obj {
+    if (asleep || sessionInactive)
+        return;
+    if (obj)
+        [self disconnect];
+    [self scanPads];
     problem = NO;
     retryAt = 0;
     lastDrawnFrame = -1;
@@ -211,7 +234,9 @@ static int displayArea(PadState *ctx, Contacts c) {
 }
 - (void)render {
     PadState *ctx = &pads[selected];
-    BOOL needs = wanted && (configs[0].enabled || configs[1].enabled) && !authorized;
+    NSString *previousStatus = status;
+    BOOL configured = protectsEdges(configs[0]) || protectsEdges(configs[1]);
+    BOOL needs = loaded && wanted && configured && !authorized;
     BOOL any = (pads[0].target && pads[0].enabled) || (pads[1].target && pads[1].enabled);
     NSString *notice = nil;
     NSString *hint = gestureHint;
@@ -229,6 +254,8 @@ static int displayArea(PadState *ctx, Contacts c) {
         hint = @"请检查系统控制权限，或重新识别触控板";
     } else if (!configs[0].enabled && !configs[1].enabled) {
         status = @"过滤已关闭";
+    } else if (!configured) {
+        status = @"过滤宽度均为 0%";
     } else if (!any) {
         status = @"等待可用触控板";
     } else {
@@ -238,19 +265,20 @@ static int displayArea(PadState *ctx, Contacts c) {
         notice = @"已暂停全部过滤";
     else if (!configs[selected].enabled)
         notice = @"过滤已关闭";
+    else if (!protectsEdges(configs[selected]))
+        notice = @"四条边均为 0%";
     else if (!loaded || needs || problem)
         notice = status;
     else if (!ctx->device) {
         notice = [padName(selected) stringByAppendingString:@"未连接"];
         hint = @"可以先设置，连接后自动生效";
     }
-    Contacts c = readContacts(ctx);
-    lastArea = displayArea(ctx, c);
+    lastArea = notice ? 0 : displayArea(ctx, currentContacts(ctx, now()));
     if (!notice && filtering && lastArea && ctx->enabled) {
         hint = (@[
             @"", @"中间区域正常响应", @"边缘触点已忽略", @"中间单指正常响应", @"三指越界，拖移暂停",
             @"中间双指正常滚动", @"中间手势正常响应", @"正在调节亮度", @"正在调节音量", @"调节结束，请抬手"
-        ])[lastArea];
+        ])[(NSUInteger)lastArea];
     } else if (!notice && filtering && restoreError) {
         hint = @"光标同步失败，请检查系统授权";
     } else if (!notice && filtering && unconfirmed && !matched) {
@@ -259,34 +287,46 @@ static int displayArea(PadState *ctx, Contacts c) {
     if (![map.notice isEqualToString:notice] && (map.notice || notice)) {
         map.notice = notice;
         map.needsDisplay = YES;
+        [self updatePreviewTimer];
     }
-    [map setAccessibilityLabel:notice ?: [padName(selected) stringByAppendingString:@"实时触点与边缘功能"]];
-    instructions.stringValue = hint ?: @"";
-    toggleItem.title = wanted ? @"暂停全部" : @"恢复全部";
+    NSString *label = notice ?: [padName(selected) stringByAppendingString:@"实时触点与边缘功能"];
+    if (![map.accessibilityLabel isEqualToString:label])
+        map.accessibilityLabel = label;
+    if (![instructions.stringValue isEqualToString:hint ?: @""])
+        instructions.stringValue = hint ?: @"";
+    NSString *toggle = wanted ? @"暂停全部" : @"恢复全部";
+    if (![toggleItem.title isEqualToString:toggle])
+        toggleItem.title = toggle;
     toggleItem.enabled = loaded;
     run.hidden = wanted;
     locate.hidden = grant.hidden = !needs && !problem;
     permissionItem.hidden = !needs && !problem;
-    summary.title = [@"iTouchCage  ·  " stringByAppendingString:status];
-    tray.button.toolTip = summary.title;
-    [tray.button setAccessibilityHelp:status];
+    if (![previousStatus isEqualToString:status]) {
+        summary.title = [@"iTouchCage  ·  " stringByAppendingString:status];
+        tray.button.toolTip = summary.title;
+        [tray.button setAccessibilityHelp:status];
+    }
 }
 - (void)reconcile {
-    authorized = AXIsProcessTrusted();
-    BOOL any = NO, motionNeeded = NO;
+    BOOL configured = NO, any = NO, motionNeeded = NO;
     for (int k = 0; k < PadCount; k++) {
         PadOptions p = configs[k];
-        if (p.enabled && pads[k].device && (p.width[0] || p.width[1] || p.width[2] || p.width[3])) {
-            any = YES;
-            motionNeeded |= p.motion;
-        }
+        if (!protectsEdges(p))
+            continue;
+        configured = YES;
+        if (!pads[k].device)
+            continue;
+        any = YES;
+        motionNeeded |= p.motion;
     }
-    BOOL shouldRun = authorized && wanted && any && loaded;
+    authorized = loaded && wanted && configured && !asleep && !sessionInactive && canFilterEvents();
+    BOOL shouldRun = authorized && any;
     if (!shouldRun || failed || (tap && (!CGEventTapIsEnabled(tap) || motionNeeded != includeMotion))) {
         if (tap || filtering || failed)
             stopFilter();
         failed = NO;
         problem = NO;
+        retryAt = 0;
     }
     if (shouldRun && !filtering && now() >= retryAt) {
         includeMotion = motionNeeded;
@@ -303,9 +343,13 @@ static int displayArea(PadState *ctx, Contacts c) {
     [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[ NSBundle.mainBundle.bundleURL ]];
 }
 - (void)permission:(id)obj {
-    if (!AXIsProcessTrusted())
-        AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)
-                                          @{(__bridge NSString *)kAXTrustedCheckOptionPrompt : @YES});
+    if (!canFilterEvents()) {
+        if (@available(macOS 27.3, *))
+            CGRequestPostEventAccess();
+        else
+            AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)
+                                              @{(__bridge NSString *)kAXTrustedCheckOptionPrompt : @YES});
+    }
     NSURL *url = [NSURL
         URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"];
     if (![NSWorkspace.sharedWorkspace openURL:url]) {
@@ -319,36 +363,47 @@ static int displayArea(PadState *ctx, Contacts c) {
     [prefs setBool:wanted forKey:@"Enabled"];
     retryAt = 0;
     [self reconcile];
-    if (wanted && !authorized)
-        [self permission:nil];
+    if (wanted && !grant.hidden && !authorized)
+        [self show:nil];
+}
+- (void)refreshPreview:(id)obj {
+    if (!previewTimer)
+        return;
+    PadState *ctx = &pads[selected];
+    Contacts c = currentContacts(ctx, now());
+    if (lastDrawnFrame == c.frameTime)
+        return;
+    BOOL areaChanged = displayArea(ctx, c) != lastArea;
+    if (areaChanged)
+        [self render];
+    // Many controllers keep reporting identical frames while a hand rests.
+    size_t size = (size_t)c.count * sizeof(CGPoint);
+    if (areaChanged || lastDrawnFrame < 0 || drawnCount != c.count || drawnEdges != c.edgeMask ||
+        memcmp(drawnPoints, c.p, size)) {
+        memcpy(drawnPoints, c.p, size);
+        drawnCount = c.count;
+        drawnEdges = c.edgeMask;
+        map.needsDisplay = YES;
+    }
+    lastDrawnFrame = c.frameTime;
 }
 - (void)refresh:(id)obj {
-    double time = now();
-    if (time >= checkAt || failed) {
-        checkAt = time + 1;
-        BOOL missing = NO;
-        for (int i = 0; i < PadCount; i++) {
-            if (pads[i].device && !devicePresent(&pads[i])) {
-                detachPad(&pads[i]);
+    if (asleep || sessionInactive)
+        return;
+    BOOL missing = NO;
+    for (int i = 0; i < PadCount; i++) {
+        if (pads[i].device && !devicePresent(&pads[i])) {
+            detachPad(&pads[i]);
+            if (i == selected)
                 lastDrawnFrame = -1;
-                scanAt = retryAt = 0;
-            }
-            missing |= !pads[i].device;
+            scanAt = retryAt = 0;
         }
-        if (missing && loaded && time >= scanAt)
-            [self connect:nil];
-        else
-            [self reconcile];
+        missing |= !pads[i].device;
     }
-    if (win.visible && !win.miniaturized) {
-        PadState *ctx = &pads[selected];
-        Contacts c = readContacts(ctx);
-        if (lastDrawnFrame != c.frameTime) {
-            if (displayArea(ctx, c) != lastArea)
-                [self render];
-            lastDrawnFrame = c.frameTime;
-            map.needsDisplay = YES;
-        }
-    }
+    // A missing second pad is normal. A periodic scan must not reset the
+    // active pad's preview or defeat the retry delay for a failed event tap.
+    if (missing && loaded && now() >= scanAt)
+        [self scanPads];
+    [self reconcile];
 }
 #include "Window.h"

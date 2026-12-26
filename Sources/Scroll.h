@@ -5,13 +5,25 @@
 
 static int64_t mixedScroll, passedMomentum;
 static void clearWheel(PadState *ctx) { ctx->wheel = (WheelSequence){0}; }
+// Closing a previously delivered stream must not scroll the page one last time.
+static void clearScrollDeltas(CGEventRef event) {
+    static const CGEventField fields[] = {
+        kCGScrollWheelEventDeltaAxis1,        kCGScrollWheelEventDeltaAxis2,
+        kCGScrollWheelEventDeltaAxis3,        kCGScrollWheelEventPointDeltaAxis1,
+        kCGScrollWheelEventPointDeltaAxis2,   kCGScrollWheelEventPointDeltaAxis3,
+        kCGScrollWheelEventFixedPtDeltaAxis1, kCGScrollWheelEventFixedPtDeltaAxis2,
+        kCGScrollWheelEventFixedPtDeltaAxis3};
+    for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); i++)
+        CGEventSetDoubleValueField(event, fields[i], 0);
+}
 static BOOL suppressWheel(PadState *ctx, Contacts c, CGEventRef e, double t) {
     if (c.invalid) {
         clearWheel(ctx);
         return NO;
     }
-    const int phase = (int)CGEventGetIntegerValueField(e, kCGScrollWheelEventScrollPhase);
-    const int inertia = (int)CGEventGetIntegerValueField(e, kCGScrollWheelEventMomentumPhase);
+    const CGScrollPhase phase = (CGScrollPhase)CGEventGetIntegerValueField(e, kCGScrollWheelEventScrollPhase);
+    const CGMomentumScrollPhase inertia =
+        (CGMomentumScrollPhase)CGEventGetIntegerValueField(e, kCGScrollWheelEventMomentumPhase);
     const BOOL start = (phase & (kCGScrollPhaseBegan | kCGScrollPhaseMayBegin)) != 0;
     const BOOL end = (phase & (kCGScrollPhaseEnded | kCGScrollPhaseCancelled)) != 0;
     const int inside = interior(c);
@@ -20,20 +32,28 @@ static BOOL suppressWheel(PadState *ctx, Contacts c, CGEventRef e, double t) {
     // Inertia belongs to the last real scroll, even when only the palm is left.
     // Check this first: a stop can coincide with the next contact.
     if (inertia) {
-        if (c.controlScroll && ctx->wheel.valid && inertia != kCGMomentumScrollPhaseEnd)
-            ctx->wheel.allowed = NO;
-        BOOL pass = ctx->wheel.valid ? ctx->wheel.allowed : !(c.edge || c.clickUntil > t);
-        if (c.controlScroll && !ctx->wheel.valid)
-            pass = NO;
-        if (ctx->wheel.valid) {
-            ctx->wheel.last = t;
-            ctx->wheel.momentum = YES;
-        } else
-            ctx->wheel = (WheelSequence){YES, pass, pass, YES, YES, t, c.edge};
+        // Momentum is its own phase. A control can suppress the remaining
+        // deltas, but the recipient of a momentum begin still needs its end.
+        BOOL delivered = ctx->wheel.momentum && ctx->wheel.everDelivered;
+        BOOL pass =
+            !c.controlScroll && (ctx->wheel.valid ? ctx->wheel.allowed : !(c.edge || c.clickUntil > t));
+        if (inertia == kCGMomentumScrollPhaseEnd) {
+            if (!pass && delivered) {
+                clearScrollDeltas(e);
+                pass = YES;
+            }
+            clearWheel(ctx);
+        } else {
+            ctx->wheel = (WheelSequence){.valid = YES,
+                                         .allowed = pass,
+                                         .everDelivered = delivered || pass,
+                                         .momentum = YES,
+                                         .ended = YES,
+                                         .last = t,
+                                         .edge = c.edge};
+        }
         if (pass)
             passedMomentum++;
-        if (inertia == kCGMomentumScrollPhaseEnd)
-            clearWheel(ctx);
         return !pass;
     }
     if (start || ctx->wheel.momentum || (ctx->wheel.ended && !end))
@@ -44,14 +64,8 @@ static BOOL suppressWheel(PadState *ctx, Contacts c, CGEventRef e, double t) {
         // Always terminate a delivered phase. Never release a blocked gesture's
         // inertia just because all the fingers (or only the palm) have lifted.
         BOOL pass = ctx->wheel.everDelivered;
-        if (pass && !ctx->wheel.allowed) {
-            const CGEventField fields[] = {
-                kCGScrollWheelEventDeltaAxis1,        kCGScrollWheelEventDeltaAxis2,
-                kCGScrollWheelEventPointDeltaAxis1,   kCGScrollWheelEventPointDeltaAxis2,
-                kCGScrollWheelEventFixedPtDeltaAxis1, kCGScrollWheelEventFixedPtDeltaAxis2};
-            for (unsigned i = 0; i < sizeof(fields) / sizeof(fields[0]); i++)
-                CGEventSetDoubleValueField(e, fields[i], 0);
-        }
+        if (pass && !ctx->wheel.allowed)
+            clearScrollDeltas(e);
         ctx->wheel.ended = YES;
         ctx->wheel.last = t;
         if (phase & kCGScrollPhaseCancelled)
@@ -77,6 +91,12 @@ static BOOL suppressWheel(PadState *ctx, Contacts c, CGEventRef e, double t) {
     if (pass && ctx->wheel.valid && !ctx->wheel.everDelivered && !end && phase == kCGScrollPhaseChanged)
         CGEventSetIntegerValueField(e, kCGScrollWheelEventScrollPhase, kCGScrollPhaseBegan);
     double latest = (pass && inside >= 2) ? t : ctx->wheel.lastPair;
-    ctx->wheel = (WheelSequence){YES, pass, pass || ctx->wheel.everDelivered, NO, end, t, c.edge, latest};
+    ctx->wheel = (WheelSequence){.valid = YES,
+                                 .allowed = pass,
+                                 .everDelivered = pass || ctx->wheel.everDelivered,
+                                 .ended = end,
+                                 .last = t,
+                                 .edge = c.edge,
+                                 .lastPair = latest};
     return !pass;
 }

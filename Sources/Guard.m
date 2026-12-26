@@ -4,8 +4,10 @@
 #import <IOKit/hid/IOHIDUsageTables.h>
 #import <IOKit/usb/AppleUSBDefinitions.h>
 #import <dlfcn.h>
+#import <limits.h>
 #import <os/lock.h>
 #import <assert.h>
+#import <time.h>
 #include "EdgeSettings.h"
 
 typedef struct {
@@ -41,8 +43,10 @@ static BOOL loadAPIs(void) {
     if (!lib)
         return NO;
 #define GET(f, n)                                                                                            \
-    if (!(f = dlsym(lib, "MT" #n)))                                                                          \
-    return NO
+    do {                                                                                                     \
+        if (!(f = dlsym(lib, "MT" #n)))                                                                      \
+            return NO;                                                                                       \
+    } while (0)
     GET(listDevices, DeviceCreateList);
     GET(service, DeviceGetService);
     GET(internal, DeviceIsBuiltIn);
@@ -50,6 +54,7 @@ static BOOL loadAPIs(void) {
     GET(unregFrame, UnregisterContactFrameCallback);
     GET(startDevice, DeviceStart);
     GET(stopDevice, DeviceStop);
+#undef GET
     actuator.create = dlsym(lib, "MTActuatorCreateFromDeviceID");
     actuator.open = dlsym(lib, "MTActuatorOpen");
     actuator.actuate = dlsym(lib, "MTActuatorActuate");
@@ -104,9 +109,11 @@ static double gap(CGPoint a, CGPoint b) { return hypot(a.x - b.x, a.y - b.y); }
 typedef struct {
     double left, right, bottom, top;
 } Margins;
+enum { MaxContacts = 16 };
+_Static_assert(MaxContacts <= sizeof(uint16_t) * CHAR_BIT, "Every contact needs a bit in the edge mask");
 typedef struct {
     int count;
-    CGPoint p[16];
+    CGPoint p[MaxContacts];
     int edge;
     BOOL invalid;
     double until, clickUntil;
@@ -115,17 +122,19 @@ typedef struct {
     int ident;
     BOOL edgeTriple;
     double frameTime;
-    int ids[16];
+    int ids[MaxContacts];
     uint16_t edgeMask;
-    double entered[16], travel[16];
-    CGPoint origin[16];
+    double entered[MaxContacts], travel[MaxContacts];
+    CGPoint origin[MaxContacts];
     BOOL solo, tapCandidate;
     double centerTapThrough;
     BOOL controlScroll;
     EdgeAction adjusting;
 } Contacts;
 static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
-static double now(void) { return NSProcessInfo.processInfo.systemUptime; }
+// Match Quartz event timestamps (monotonic uptime, excluding sleep) without
+// sending Foundation messages from the hardware callback on every sample.
+static double now(void) { return (double)clock_gettime_nsec_np(CLOCK_UPTIME_RAW) * 1e-9; }
 // Sliders run left, right, top, bottom. Touch coordinates start at
 // the lower left, so keep the translation in one place.
 static Margins marginsFromControls(double left, double right, double top, double bottom) {
@@ -161,18 +170,20 @@ static int frame(void *device, Touch *t, int count, double stamp, int index) {
     }
     const Contacts *prev = &ctx->contacts;
     Contacts next = {.frameTime = time};
-    if (count > 16 || count < 0 || (count && !t))
+    BOOL moved = NO;
+    if (count > MaxContacts || count < 0 || (count && !t))
         next.invalid = YES;
     else
         for (int i = 0; i < count; i++) {
             if (t[i].state != 3 && t[i].state != 4)
                 continue;
             CGPoint p = CGPointMake(t[i].x, t[i].y);
-            if (!(p.x >= 0 && p.x <= 1 && p.y >= 0 && p.y <= 1)) {
-                next.invalid = YES;
+            if (!(p.x >= 0 && p.x <= 1 && p.y >= 0 && p.y <= 1) || contactIndex(&next, t[i].ident) >= 0) {
+                // A prefix of a corrupt frame is not a smaller, valid gesture.
+                next = (Contacts){.invalid = YES, .frameTime = time};
                 break;
             }
-            markContact(&next, prev, t[i].ident, p, time, ctx->margin);
+            moved |= markContact(&next, prev, t[i].ident, p, time, ctx->margin);
         }
     if (!next.invalid && next.count) {
         // This is a potential boundary for a drag, not a gesture classification.
@@ -180,7 +191,7 @@ static int frame(void *device, Touch *t, int count, double stamp, int index) {
         classifyPress(&next, prev, time);
         if (next.edge == next.count || next.edgeTriple)
             next.until = time + .15;
-    } else if (!next.invalid) {
+    } else if (!next.invalid && !prev->invalid) {
         // macOS can emit a tap after the last touch frame.
         next.clickUntil = (prev->count && prev->clickUntil > time) ? time + .13 : prev->clickUntil;
         next.until = (prev->count && prev->until > time) ? time + .08 : prev->until;
@@ -190,7 +201,8 @@ static int frame(void *device, Touch *t, int count, double stamp, int index) {
     observeControlsLocked(ctx, &next);
     uint64_t ending = 0;
     if (next.count && next.until > time) {
-        BOOL same = prev->count && prev->epoch && prev->until > time;
+        BOOL same = prev->count && prev->epoch && prev->until > time &&
+                    (prev->count != 1 || next.count != 1 || prev->ident == next.ident);
         next.epoch = same ? prev->epoch : ++nextEpoch;
         if (same && prev->count == 1 && next.count == 1 && prev->ident == next.ident) {
             next.movingUntil = gap(prev->p[0], next.p[0]) > .00012 ? time + .028 : prev->movingUntil;
@@ -201,13 +213,8 @@ static int frame(void *device, Touch *t, int count, double stamp, int index) {
         if (!next.count && next.until > time)
             next.epoch = prev->epoch;
     }
-    for (int i = 0; i < next.count; i++) {
-        int prior = contactIndex(prev, next.ids[i]);
-        if (prior < 0 || gap(prev->p[prior], next.p[i]) > .002) {
-            ctx->lastMovement = time;
-            break;
-        }
-    }
+    if (moved && !next.invalid)
+        ctx->lastMovement = time;
     ctx->contacts = next;
     os_unfair_lock_unlock(&lock);
     if (ending)
@@ -218,11 +225,14 @@ static int frame(void *device, Touch *t, int count, double stamp, int index) {
 }
 static CFMachPortRef tap;
 static CFRunLoopSourceRef source;
+static void (^retryFilter)(void);
 static int64_t suppressed, matched, unconfirmed, blockedDown, blockedMove, blockedScroll;
 static BOOL isDown(CGEventType type) {
     return type == kCGEventLeftMouseDown || type == kCGEventRightMouseDown;
 }
 static BOOL blockFor(Contacts c, CGEventType type, double time) {
+    if (c.invalid)
+        return NO;
     if (type == kCGEventScrollWheel)
         return c.controlScroll || (interior(c) < 2 && (c.edge > 0 || c.clickUntil > time));
     if (type == kCGEventLeftMouseDown && c.centerTapThrough > time && !interior(c))
@@ -332,8 +342,10 @@ static CGEventRef dispatchInput(CGEventType type, CGEventRef event, uint64_t fro
         for (int i = 0; i < PadCount; i++) {
             if (!pads[i].enabled || !pads[i].drag.active)
                 continue;
-            if (ctx)
-                return event;
+            if (ctx) {
+                ctx = NULL;
+                break;
+            }
             ctx = &pads[i];
         }
     } else if (type == kCGEventMouseMoved && lastMotionPad && motionSource.active) {
@@ -354,13 +366,16 @@ static CGEventRef dispatchInput(CGEventType type, CGEventRef event, uint64_t fro
     }
     if (cursorOwner && cursorOwner != ctx && type != kCGEventScrollWheel)
         forgetCursor();
-    return route(ctx, type, event, from, time, readContacts(ctx));
+    return route(ctx, type, event, from, time, currentContacts(ctx, time));
 }
 static CGEventRef handle(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *context) {
     if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
         silenceLevels();
-        failed = YES;
         filtering = NO;
+        forgetCursor();
+        if (!failed && retryFilter)
+            dispatch_async(dispatch_get_main_queue(), retryFilter);
+        failed = YES;
         return event;
     }
     if (!filtering || !event)
@@ -410,6 +425,7 @@ static BOOL enableFilter(void) {
                        MASK(LeftMouseDragged) | MASK(RightMouseDragged);
     if (includeMotion)
         mask |= MASK(MouseMoved) | MASK(ScrollWheel);
+#undef MASK
     tap =
         CGEventTapCreate(kCGHIDEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault, mask, handle, NULL);
     if (!tap)

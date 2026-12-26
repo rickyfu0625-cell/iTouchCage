@@ -8,7 +8,9 @@ static int contactIndex(const Contacts *c, int id) {
     return -1;
 }
 static BOOL atEdge(const Contacts *c, int i) { return !!(c->edgeMask & (1u << i)); }
-static void markContact(Contacts *n, const Contacts *old, int id, CGPoint p, double t, Margins bounds) {
+// Return whether the contact moved enough to affect feedback on the other
+// pad. Reuse the identity lookup instead of walking the whole frame again.
+static BOOL markContact(Contacts *n, const Contacts *old, int id, CGPoint p, double t, Margins bounds) {
     const int i = n->count++;
     const BOOL edge = inBand(p, bounds);
     n->p[i] = p;
@@ -22,6 +24,7 @@ static void markContact(Contacts *n, const Contacts *old, int id, CGPoint p, dou
     n->entered[i] = same ? old->entered[k] : t;
     n->origin[i] = same ? old->origin[k] : p;
     n->travel[i] = same ? fmax(old->travel[k], gap(n->origin[i], p)) : 0;
+    return k < 0 || gap(old->p[k], p) > .002;
 }
 // A central tap with an already resting palm must not look like a new
 // edge click. A newly placed edge while a finger rests inside is different.

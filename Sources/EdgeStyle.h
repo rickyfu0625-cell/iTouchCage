@@ -141,7 +141,7 @@ static void centeredText(NSString *text, NSPoint point, CGFloat size, NSFontWeig
             [b setAccessibilityLabel:b.title];
             b.target = self;
             b.action = @selector(pick:);
-            b.tag = i;
+            b.tag = (NSInteger)i;
             [self addSubview:b];
             [list addObject:b];
             x += width + 2;

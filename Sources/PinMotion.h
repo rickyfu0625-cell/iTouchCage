@@ -2,6 +2,8 @@
 static CGEventSourceRef localSource;
 static EdgePin recent;
 static double syncTime;
+static const double holdInterval = .068, releaseInterval = .058;
+static BOOL releaseScheduled;
 static void startRebase(void) {
     recent = (EdgePin){0};
     if (!localSource)
@@ -24,8 +26,7 @@ static void forgetCursor(void) {
     cursorOwner = NULL;
 }
 static void endRebase(void) {
-    finishQuiet();
-    recent = (EdgePin){0};
+    forgetCursor();
     if (localSource) {
         CFRelease(localSource);
         localSource = NULL;
@@ -69,8 +70,8 @@ static BOOL reassertPosition(CGPoint here) {
            CGWarpMouseCursorPosition(last) == kCGErrorSuccess;
 }
 static BOOL anyPressed(void) {
-    for (int i = 0; i < 3; i++)
-        if (CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, i))
+    for (CGMouseButton button = kCGMouseButtonLeft; button <= kCGMouseButtonCenter; button++)
+        if (CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, button))
             return YES;
     return NO;
 }
@@ -116,22 +117,38 @@ static BOOL onHeldPath(CGPoint here, CGPoint start, CGPoint end) {
     t = fmax(0, fmin(1, t));
     return gap(here, CGPointMake(start.x + t * dx, start.y + t * dy)) <= 1.5;
 }
+// Keep at most one pending timeout for the single physical pointer. A callback
+// queued before a handoff can only act on the current pin, after its own full
+// quiet interval. A real lift or a move into the center still ends it promptly.
+static void scheduleRelease(double delay) {
+    if (releaseScheduled)
+        return;
+    releaseScheduled = YES;
+    dispatch_time_t deadline = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC));
+    dispatch_after(deadline, dispatch_get_main_queue(), ^{
+        releaseScheduled = NO;
+        if (!pin.pending)
+            return;
+        double remaining = pin.last + releaseInterval - now();
+        if (remaining > 0)
+            scheduleRelease(remaining);
+        else
+            finishEdge(pin.epoch);
+    });
+}
 static void recordMove(PadState *ctx, uint64_t key, CGPoint raw, double time, BOOL three, BOOL fixed) {
     if (ctx != cursorOwner)
         forgetCursor();
     cursorOwner = ctx;
-    if (!key || !ctx->motion) {
-        finishQuiet();
-        clearPin();
+    CGPoint visible;
+    if (!key || !ctx->motion || !isfinite(raw.x) || !isfinite(raw.y) || !cursorPosition(&visible)) {
+        forgetCursor();
         return;
     }
-    CGPoint visible;
-    if (!cursorPosition(&visible))
-        return;
     if (filtering && localSource && !ctx->held[1] &&
         (three || (!ctx->held[0] && (!anyPressed() || ctx->dropped[0] || ctx->dropped[1])))) {
         BOOL continuous = fixed && pin.fixed && pin.pending && pin.epoch == key && lockedInterval &&
-                          time >= pin.last && time - pin.last < .068;
+                          time >= pin.last && time - pin.last < holdInterval;
         // A controller can report its proposed hardware location before a
         // rejected move reaches the event tap. Never walk the held point
         // along those proposals. Independent mouse/app events clear the pin
@@ -140,7 +157,7 @@ static void recordMove(PadState *ctx, uint64_t key, CGPoint raw, double time, BO
             (onHeldPath(visible, pin.visible, raw) || onHeldPath(visible, pin.visible, pin.proposed)))
             visible = pin.visible;
         if (!lockedInterval) {
-            CGEventSourceSetLocalEventsSuppressionInterval(localSource, .068);
+            CGEventSourceSetLocalEventsSuppressionInterval(localSource, holdInterval);
             lockedInterval = YES;
             if (!fixed && !resync(visible))
                 restoreError++;
@@ -150,13 +167,7 @@ static void recordMove(PadState *ctx, uint64_t key, CGPoint raw, double time, BO
     }
     recent = (EdgePin){0};
     pin = (EdgePin){key, visible, raw, time, YES, three, fixed};
-    // A real up or a move into the center ends this immediately. The 58 ms
-    // fallback runs before the 68 ms window expires if the device goes quiet.
-    // Nothing can renew it in the absence of another blocked movement.
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 58 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-        if (pin.last == time)
-            finishEdge(key);
-    });
+    scheduleRelease(releaseInterval);
 }
 static BOOL trustedMotion(PadState *ctx, Contacts c, uint64_t from, CGEventType type, BOOL systemEvent,
                           double t) {
@@ -220,7 +231,7 @@ static void handoff(PadState *ctx, CGEventType type, CGEventRef event, uint64_t 
         return;
     CGPoint delta = CGPointMake(CGEventGetDoubleValueField(event, kCGMouseEventDeltaX),
                                 CGEventGetDoubleValueField(event, kCGMouseEventDeltaY));
-    double stamp = CGEventGetTimestamp(event) * 1e-9;
+    double stamp = (double)CGEventGetTimestamp(event) * 1e-9;
     // Prefer generation time, not delivery order. The next *fresh* step can
     // legitimately point toward the discarded endpoint as well.
     BOOL validClock = stamp > 0 && fabs(stamp - time) < .25;

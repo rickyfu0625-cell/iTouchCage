@@ -120,6 +120,32 @@ static void cross(PadState *a, PadState *b) {
     assert(passed(kCGEventLeftMouseDragged, 0) && CGEventGetType(mouse) == kCGEventLeftMouseDragged);
     assert(!passed(kCGEventLeftMouseUp, a->target) && !passed(kCGEventLeftMouseUp, b->target));
 }
+static void interruptedInput(void) {
+    releaseAll();
+    Touch broken[] = {{.state = 4, .ident = 1, .x = .05, .y = .3},
+                      {.state = 4, .ident = 2, .x = NAN, .y = .6}};
+    for (int i = 0; i < 2; i++) {
+        frame(ext->device, broken, 2, 0, 0);
+        Contacts c = readContacts(ext);
+        assert(c.invalid && !c.count && !c.edge && !c.epoch);
+        assert(passed(kCGEventMouseMoved, ext->target));
+        assert(scroll(ext->target, kCGScrollPhaseBegan, 0) && !ext->wheel.valid);
+        broken[1] = broken[0]; // Duplicate live identities are ambiguous too.
+    }
+    touch(ext, 1, .05);
+    uint64_t first = readContacts(ext).epoch;
+    broken[0].ident = 3;
+    frame(ext->device, broken, 1, 0, 0);
+    assert(first && readContacts(ext).epoch != first);
+    assert(!passed(kCGEventLeftMouseDown, ext->target));
+    assert(!scroll(ext->target, kCGScrollPhaseBegan, 0));
+    ext->contacts.frameTime -= 3; // no lift delivered after the device stalled
+    assert(scroll(ext->target, kCGScrollPhaseBegan, 0) && !ext->wheel.valid);
+    assert(!passed(kCGEventLeftMouseUp, ext->target));
+    assert(passed(kCGEventLeftMouseDown, ext->target));
+    assert(passed(kCGEventLeftMouseUp, ext->target));
+    releaseAll();
+}
 static void switches(void) {
     releaseAll();
     touch(ext, 1, .12);
@@ -171,6 +197,7 @@ int main(void) {
         startRebase();
         cross(ext, inner);
         cross(inner, ext);
+        interruptedInput();
         switches();
         releaseAll();
         endRebase();

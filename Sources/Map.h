@@ -78,7 +78,6 @@
     [self drawStrip:NSMakeRect(b.origin.x + left, b.origin.y, w - left - right, bottom)
                edge:BottomSide
                 rim:rim];
-    Contacts c = readContacts(ctx);
     if (self.notice.length) {
         [[tone(0x191e26, 0xf2f4f9) colorWithAlphaComponent:.65] setFill];
         NSRectFillUsingOperation(b, NSCompositingOperationSourceOver);
@@ -93,11 +92,13 @@
         [NSGraphicsContext restoreGraphicsState];
         return;
     }
+    Contacts c = currentContacts(ctx, now());
+    BOOL ignorePalm = interior(c) > 0 && !(ctx->drag.active && dragOutside(ctx, c));
     for (int i = 0; i < c.count; i++) {
         CGPoint p = c.p[i];
         CGFloat x = b.origin.x + w * p.x, y = b.origin.y + h * p.y;
         BOOL outside = atEdge(&c, i);
-        BOOL ignored = outside && interior(c) > 0 && !(ctx->drag.active && dragOutside(ctx, c));
+        BOOL ignored = outside && ignorePalm;
         CGFloat d = ignored ? 6 : 11;
         NSBezierPath *dot = [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(x - d, y - d, 2 * d, 2 * d)];
         NSColor *ink = outside ? NSColor.systemOrangeColor : tone(0xe8f5ff, 0x566c84);

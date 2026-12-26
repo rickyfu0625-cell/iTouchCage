@@ -49,8 +49,6 @@ static BOOL sendMediaStep(LevelDevice *d, BOOL increase) {
         (kCGEventFlagMaskControl | kCGEventFlagMaskAlternate | kCGEventFlagMaskCommand |
          kCGEventFlagMaskShift))
         return NO;
-    if (audio ? checkAudio(d->output) != LevelOK : !sameDisplay(d))
-        return NO;
     // Preserve local trackpad and mouse events between adjacent steps.
     CGEventSourceRef source = CGEventSourceCreate(kCGEventSourceStateCombinedSessionState);
     if (!source)
@@ -59,6 +57,8 @@ static BOOL sendMediaStep(LevelDevice *d, BOOL increase) {
     CGEventSetSource(press, source);
     CGEventSetSource(release, source);
     CFRelease(source);
+    if (audio ? checkAudio(d->output) != LevelOK : !sameDisplay(d))
+        return NO;
     if (!stillLive(d))
         return NO;
     CGEventPost(kCGHIDEventTap, press);
@@ -92,9 +92,12 @@ static LevelStatus readSystemLevel(LevelDevice *d, double *value) {
     return LevelOK;
 }
 static BOOL writeScalar(LevelDevice *d, double value) {
-    Float32 scalar = value;
-    return unitLevel(value) && stillLive(d) && d->output == audioOutput() &&
+    Float32 scalar = (Float32)value;
+    return unitLevel(value) && d->output == audioOutput() && stillLive(d) &&
            !AudioObjectSetPropertyData(d->output, &d->address, 0, NULL, sizeof scalar, &scalar);
+}
+static BOOL readQuietVolume(LevelDevice *d, double *volume) {
+    return readScalar(d, volume) && *volume > .0001 && *volume <= .06;
 }
 // Do not toggle mute blindly or use a media key that might restore a high
 // pre-mute level. Confirm a quiet level on the original device before unmuting.
@@ -113,7 +116,7 @@ static LevelStatus raiseFromMute(LevelDevice *d) {
     for (int i = 0; i < 10; i++) {
         if (!stillLive(d) || d->output != audioOutput())
             return OutputChanged;
-        if (readScalar(d, &quiet) && quiet > .0001 && quiet <= .06)
+        if (readQuietVolume(d, &quiet))
             break;
         if (i == 9)
             return LevelFailed;
@@ -123,14 +126,26 @@ static LevelStatus raiseFromMute(LevelDevice *d) {
     // Some drivers already clear the mute flag on an absolute volume change.
     if (s == OutputMuted) {
         UInt32 off = 0;
-        if (!stillLive(d) || d->output != audioOutput() ||
-            AudioObjectSetPropertyData(d->output, &mute, 0, NULL, sizeof off, &off))
+        // Recheck immediately before releasing mute. The user or a driver
+        // may have restored the old loud level during the property queries.
+        if (!readQuietVolume(d, &quiet))
+            return LevelChanged;
+        if (d->output != audioOutput() || !stillLive(d))
+            return OutputChanged;
+        if (AudioObjectSetPropertyData(d->output, &mute, 0, NULL, sizeof off, &off))
             return LevelFailed;
-        for (int i = 0; i < 10 && (s = checkAudio(d->output)) == OutputMuted; i++)
+        for (int i = 0; i < 10 && (s = checkAudio(d->output)) == OutputMuted; i++) {
+            if (!stillLive(d))
+                return OutputChanged;
             usleep(4000);
+        }
     }
     if (s != LevelOK)
         return s;
+    if (!stillLive(d) || d->output != audioOutput())
+        return OutputChanged;
+    if (!readQuietVolume(d, &quiet))
+        return LevelChanged;
     d->muted = NO;
     d->applied = quiet;
     return LevelOK;
@@ -160,24 +175,36 @@ static LevelStatus confirmDirectStep(LevelDevice *d, double start, BOOL up) {
     return LevelFailed;
 }
 static BOOL (*postSystemStep)(LevelDevice *, BOOL) = sendMediaStep;
+// A level may change independently between frames or during media key setup.
+// Allow tiny round-off only if the step still moves the requested way.
+static LevelStatus checkStepStart(LevelDevice *d, double value, double *start) {
+    LevelStatus state = readSystemLevel(d, start);
+    if (state != LevelOK)
+        return state;
+    if (fabs(*start - d->previous) > .005 || (value - *start) * (value - d->previous) <= 0)
+        return LevelChanged;
+    return LevelOK;
+}
 static LevelStatus changeSystemLevel(LevelDevice *d, double value) {
     const BOOL audio = d->backend == SystemVolume, up = value > d->previous;
     d->systemHUD = NO;
     if (audio && d->muted)
         return up ? raiseFromMute(d) : OutputMuted;
     double start = 0;
-    LevelStatus state = readSystemLevel(d, &start);
+    LevelStatus state = checkStepStart(d, value, &start);
     if (state != LevelOK)
         return state;
     // A global media key is appropriate only for a full step. Guard rails,
     // unsupported shortcuts and external displays use the absolute backend.
-    if (!d->directOnly && fabs(value - d->previous) > .059 && (audio || up || start > .095) &&
-        postSystemStep(d, up)) {
+    BOOL tryMedia = !d->directOnly && fabs(value - start) >= 1. / 16. && (audio || up || start > .095);
+    if (tryMedia && postSystemStep(d, up)) {
         d->systemHUD = YES;
         // A posted key is not proof of a change. Confirm the direction before
         // feedback. Never also write the same step if delivery is delayed.
         for (int i = 0; i < 17; i++) {
             usleep(5000);
+            if (!stillLive(d))
+                return OutputChanged;
             double observed = 0;
             LevelStatus s = readSystemLevel(d, &observed);
             if (s == OutputMuted && audio && !up) {
@@ -191,8 +218,6 @@ static LevelStatus changeSystemLevel(LevelDevice *d, double value) {
                 d->applied = observed;
                 return LevelOK;
             }
-            if (!stillLive(d))
-                break;
         }
         d->directOnly = YES;
         d->applied = start;
@@ -200,9 +225,15 @@ static LevelStatus changeSystemLevel(LevelDevice *d, double value) {
     }
     if (!stillLive(d))
         return OutputChanged;
-    if (audio) {
-        state = checkAudio(d->output);
+    if (tryMedia) {
+        // A failed key attempt may have waited on the system. Do not fall
+        // back to an absolute write using a value sampled before that wait.
+        state = checkStepStart(d, value, &start);
         if (state != LevelOK)
+            return state;
+    }
+    if (audio) {
+        if (!tryMedia && (state = checkAudio(d->output)) != LevelOK)
             return state;
         if (!writeScalar(d, value))
             return LevelFailed;

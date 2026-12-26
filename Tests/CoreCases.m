@@ -16,7 +16,7 @@ int main(void) {
                !inBand(CGPointMake(.799, .5), fixturePad->margin));
         assert(!inBand(CGPointMake(.5, .001), fixturePad->margin) &&
                !inBand(CGPointMake(.5, .999), fixturePad->margin));
-        Touch t[2] = {{.state = 4, .x = .1, .y = .5}, {.state = 4, .x = .6, .y = .7}};
+        Touch t[2] = {{.ident = 1, .state = 4, .x = .1, .y = .5}, {.ident = 2, .state = 4, .x = .6, .y = .7}};
         frame(fixturePad->device, t, 1, 0, 0);
         assert(readContacts(fixturePad).until > now());
         assert(!shouldDrop(fixturePad, kCGEventMouseMoved, fixturePad->target + 1, YES));
@@ -90,6 +90,7 @@ int main(void) {
         assert(!confirmedContinuation(fixturePad->target, fixturePad->target, YES, YES, YES, 1, 1.01));
         assert(confirmedContinuation(0, fixturePad->target, YES, YES, YES, 1, 1.02));
         assert(!confirmedContinuation(0, fixturePad->target, YES, YES, NO, 1, 1.03));
+        assert(!confirmedContinuation(0, fixturePad->target, YES, YES, YES, 1, 1.035));
         assert(!confirmedContinuation(0, fixturePad->target, YES, YES, YES, 2, 1.04));
         assert(!confirmedContinuation(0, fixturePad->target, YES, YES, YES, 1, 1.2));
         assert(!confirmedContinuation(fixturePad->target, fixturePad->target, YES, YES, YES, 2, 1.3));

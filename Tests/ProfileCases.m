@@ -3,6 +3,16 @@
 #include "Guard.m"
 #undef main
 
+@interface CountingDefaults : NSUserDefaults
+@property NSUInteger writes;
+@end
+@implementation CountingDefaults
+- (void)setObject:(id)value forKey:(NSString *)key {
+    self.writes++;
+    [super setObject:value forKey:key];
+}
+@end
+
 static void assertSame(PadOptions a, PadOptions b) {
     assert(a.enabled == b.enabled && a.motion == b.motion);
     assert(sameLayout(a.layout, b.layout));
@@ -12,7 +22,7 @@ static void assertSame(PadOptions a, PadOptions b) {
 int main(void) {
     @autoreleasepool {
         NSString *suite = NSUUID.UUID.UUIDString;
-        NSUserDefaults *store = [[NSUserDefaults alloc] initWithSuiteName:suite];
+        CountingDefaults *store = [[CountingDefaults alloc] initWithSuiteName:suite];
         NSDictionary *old = @{
             @"Enabled" : @NO,
             @"FilterMotion" : @YES,
@@ -53,6 +63,12 @@ int main(void) {
             assert(![store boolForKey:@"Enabled"]);
         }
         PadOptions inside = readOptions(store, BuiltInPad);
+        store.writes = 0;
+        saveOptions(store, BuiltInPad, inside);
+        assert(store.writes == 0);
+        inside.width[0] = 23;
+        saveOptions(store, BuiltInPad, inside);
+        assert(store.writes == 1);
         external.layout.single = YES;
         external.layout.haptics = NO;
         external.layout.enabled = NO;

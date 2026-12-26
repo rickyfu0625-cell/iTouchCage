@@ -3,6 +3,7 @@
 #define main appMain
 #include "Guard.m"
 #undef main
+#include "LevelWorkerFixture.h"
 static PadState *const fixturePad = &pads[ExternalPad];
 static void configureFixture(EdgeLayout layout, BOOL reset) {
     os_unfair_lock_lock(&lock);
@@ -245,18 +246,6 @@ static LevelStatus mockWrite(LevelDevice *d, double v) {
     level = v;
     return result;
 }
-static void settle(void) {
-    for (int i = 0; i < 10; i++) {
-        dispatch_sync(levelQueue, ^{
-                      });
-        os_unfair_lock_lock(&lock);
-        BOOL pending = workerScheduled;
-        os_unfair_lock_unlock(&lock);
-        if (!pending)
-            return;
-    }
-    assert(!"worker failed to settle");
-}
 static void sendPair(float x, float u) {
     Touch t[] = {{.state = 4, .ident = 1, .x = x, .y = u},
                  {.state = 4, .ident = 2, .x = x + .02, .y = u + .14}};
@@ -264,7 +253,7 @@ static void sendPair(float x, float u) {
 }
 static void lift(void) {
     frame(fixturePad->device, NULL, 0, 0, 0);
-    settle();
+    settleLevels();
 }
 static void integration(void) {
     beginDevice = mockOpen;
@@ -275,10 +264,10 @@ static void integration(void) {
     fixturePad->motion = YES;
     configureFixture(all, YES);
     sendPair(.04, .35);
-    settle();
+    settleLevels();
     assert(starts == 1 && writes == 0 && opened == AdjustBrightness);
     sendPair(.04, .46);
-    settle();
+    settleLevels();
     assert(writes == 1 && level > .5 && displayArea(fixturePad, readContacts(fixturePad)) == 7);
     CGEventRef e = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 1, 6);
     assert(e);
@@ -288,7 +277,7 @@ static void integration(void) {
     assert(route(fixturePad, kCGEventScrollWheel, e, fixturePad->target, now(), readContacts(fixturePad)) ==
            NULL);
     sendPair(.45, .48);
-    settle();
+    settleLevels();
     assert(writes == 1 && !request.id && fixturePad->contacts.controlScroll &&
            !fixturePad->contacts.adjusting);
     assert(blockFor(fixturePad->contacts, kCGEventRightMouseDown, now()) &&
@@ -315,16 +304,16 @@ static void integration(void) {
     clearWheel(fixturePad);
     sendPair(.91, .6);
     sendPair(.91, .50);
-    settle();
+    settleLevels();
     assert(writes == 2 && opened == AdjustVolume && level < .5 &&
            displayArea(fixturePad, fixturePad->contacts) == 8);
     configureFixture((EdgeLayout){0}, NO);
     sendPair(.91, .6);
-    settle();
+    settleLevels();
     assert(writes == 2 && !request.id && !fixturePad->contacts.adjusting);
     configureFixture(all, NO);
     sendPair(.91, .73);
-    settle();
+    settleLevels();
     assert(writes == 2 && !request.id);
     lift();
     // A held read must never delay frame processing, nor write after lift.
@@ -335,13 +324,13 @@ static void integration(void) {
     sendPair(.04, .5);
     frame(fixturePad->device, NULL, 0, 0, 0);
     dispatch_semaphore_signal(proceed);
-    settle();
+    settleLevels();
     reading = proceed = nil;
     assert(writes == 2 && !request.id && !session.id);
     result = OutputMuted;
     sendPair(.91, .4);
     sendPair(.91, .5);
-    settle();
+    settleLevels();
     assert(writes == 2 && session.reported);
     lift();
     result = LevelOK;
@@ -351,12 +340,12 @@ static void integration(void) {
     lift();
     assert(writes == 2);
     sendPair(.04, .32);
-    settle();
+    settleLevels();
     result = OutputChanged;
     sendPair(.04, .43);
-    settle();
+    settleLevels();
     sendPair(.04, .55);
-    settle();
+    settleLevels();
     assert(writes == 3 && session.reported);
     lift();
     configureFixture((EdgeLayout){0}, YES);
@@ -364,6 +353,11 @@ static void integration(void) {
     assert(adjustedLevel(AdjustBrightness, .3, .2, -100) > .029);
     assert(adjustedLevel(AdjustBrightness, 0, 0, -100) == 0);
     assert(adjustedLevel(AdjustVolume, .93, .94, 200) == 1);
+    // A driver can round the last notch beyond a stroke limit. Continuing
+    // in the same direction must never turn that into a reverse step.
+    assert(adjustedLevel(AdjustVolume, .5, .69, 1) == .69);
+    assert(adjustedLevel(AdjustBrightness, .7, .24, -1) == .24);
+    assert(adjustedLevel(AdjustVolume, .5, .90, -1) == .90 - 1. / 16.);
 }
 // The worker owns the shared outputs. A stationary palm or a settings edit on
 // the other pad cannot cancel a recognised adjustment.
@@ -383,18 +377,18 @@ static void alternatingPads(void) {
     int w = writes, n = starts;
     Touch f = {.ident = 1, .state = 4, .x = .92, .y = .40};
     frame(peer->device, &f, 1, 0, 0);
-    settle();
+    settleLevels();
     assert(writes == w && starts == n && !request.id);
     sendPair(.04, .32);
     sendPair(.04, .42);
-    settle();
+    settleLevels();
     w++;
     assert(writes == w && opened == AdjustBrightness && request.owner == fixturePad);
     uint64_t active = request.id;
     frame(peer->device, &f, 1, 0, 0);
     f.y = .50;
     frame(peer->device, &f, 1, 0, 0);
-    settle();
+    settleLevels();
     assert(request.id == active && writes == w && peer->gesture.phase == WaitForLift);
     frame(peer->device, NULL, 0, 0, 0);
     assert(request.id == active);
@@ -403,7 +397,7 @@ static void alternatingPads(void) {
     frame(peer->device, &f, 1, 0, 0);
     f.y = .50;
     frame(peer->device, &f, 1, 0, 0);
-    settle();
+    settleLevels();
     w++;
     assert(writes == w && opened == AdjustVolume && request.owner == peer && request.haptics);
     active = request.id;
@@ -412,36 +406,47 @@ static void alternatingPads(void) {
     assert(request.id == active && liveStroke == active);
     f.y = .56;
     frame(peer->device, &f, 1, 0, 0);
-    settle();
+    settleLevels();
     w++;
     assert(writes == w && session.value == .625);
     frame(peer->device, NULL, 0, 0, 0);
-    settle();
+    settleLevels();
     assert(!request.id && !liveStroke && !session.id);
     // Merely landing two fingers does not reserve the output indefinitely.
     lift();
     configureFixture(all, YES);
     sendPair(.03, .36);
-    settle();
+    settleLevels();
     assert(!request.steps && request.owner == fixturePad);
     f.y = .6;
     frame(peer->device, &f, 1, 0, 0);
     f.y = .51;
     frame(peer->device, &f, 1, 0, 0);
-    settle();
+    settleLevels();
     w++;
     assert(writes == w && request.owner == peer && level < .5);
     sendPair(.03, .54);
-    settle();
+    settleLevels();
     assert(writes == w && request.owner == peer);
     silenceLevels();
-    settle();
+    settleLevels();
     assert(!request.id && !liveStroke && !session.id);
     f.y = .42;
     frame(peer->device, &f, 1, 0, 0);
     assert(writes == w && !request.id);
 }
 static int packets;
+static IOReturn cancelDuringQuery(CFTypeRef channel, uint32_t address, uint32_t key, void *bytes,
+                                  uint32_t n) {
+    assert(channel == kCFBooleanTrue && address == 0x37 && key == 0x51 && n == 4);
+    assert(liveStroke);
+    liveStroke = 0;
+    packets++;
+    return kIOReturnSuccess;
+}
+static IOReturn unexpectedRead(CFTypeRef channel, uint32_t address, uint32_t key, void *bytes, uint32_t n) {
+    abort();
+}
 static IOReturn capture(CFTypeRef d, uint32_t address, uint32_t key, void *bytes, uint32_t n) {
     assert(d == kCFBooleanTrue && address == 0x37 && key == 0x51 && n == 6);
     uint8_t *p = bytes;
@@ -455,6 +460,12 @@ static void luminance(void) {
     uint8_t bytes[] = {0x6e, 0x88, 0x02, 0, 0x10, 0, 0, 100, 0, 42, 0};
     bytes[10] = packetXor(0x50, bytes, 10);
     assert(readLuminancePacket(&d, bytes, 11) && d.maximum == 100 && d.initial == .42);
+    assert(!readLuminancePacket(&d, NULL, 11));
+    bytes[1] = 0x08;
+    bytes[10] = packetXor(0x50, bytes, 10);
+    assert(!readLuminancePacket(&d, bytes, 11));
+    bytes[1] = 0x88;
+    bytes[10] = packetXor(0x50, bytes, 10);
     assert(!readLuminancePacket(&d, bytes, 10));
     bytes[4] ^= 1;
     assert(!readLuminancePacket(&d, bytes, 11));
@@ -466,6 +477,12 @@ static void luminance(void) {
     d.channel = kCFBooleanTrue;
     assert(!setLuminance(&d, -1) && !setLuminance(&d, NAN) && !setLuminance(&d, 1.01));
     assert(setLuminance(&d, .42) && packets == 1);
+    displayAPI.send = cancelDuringQuery;
+    displayAPI.read = unexpectedRead;
+    d.stroke = 72;
+    assert(!getLuminance(&d) && packets == 1);
+    liveStroke = d.stroke;
+    assert(!getLuminance(&d) && packets == 2 && !liveStroke);
 }
 int main(void) {
     @autoreleasepool {

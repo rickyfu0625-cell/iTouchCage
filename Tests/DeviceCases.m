@@ -51,6 +51,8 @@ static NSDictionary *fixture(NSDictionary *changes) {
 // Check discovery through the real refresh, disconnect and rescan paths.
 @interface ScanApp : App
 - (void)scanAfterTimeout;
+- (void)checkEmptyScan;
+- (void)simulateState:(NSNotificationName)name;
 @end
 @implementation ScanApp
 - (void)reconcile {
@@ -58,8 +60,20 @@ static NSDictionary *fixture(NSDictionary *changes) {
 }
 - (void)scanAfterTimeout {
     loaded = YES;
-    checkAt = scanAt = 0;
+    scanAt = 0;
     [self refresh:nil];
+}
+- (void)checkEmptyScan {
+    assert(!pads[0].device && !pads[1].device && inventory.count == 0);
+    lastDrawnFrame = 123;
+    double retry = retryAt = now() + 2;
+    [self scanAfterTimeout];
+    assert(scanAt > now() && lastDrawnFrame == 123 && retryAt == retry);
+}
+- (void)simulateState:(NSNotificationName)name {
+    [self workspaceStateChanged:[NSNotification notificationWithName:name object:nil]];
+    assert((asleep || sessionInactive) == !healthTimer);
+    assert(!previewTimer);
 }
 @end
 static int starts, stops, callbacks, removals;
@@ -151,7 +165,24 @@ int main(void) {
         [scanner connect:scanner];
         expectPads(201, 101);
         assert(starts == 6 && stops == 4);
+        [scanner simulateState:NSWorkspaceWillSleepNotification];
+        expectPads(0, 0);
+        [scanner simulateState:NSWorkspaceSessionDidResignActiveNotification];
+        [scanner simulateState:NSWorkspaceDidWakeNotification];
+        [scanner scanAfterTimeout];
+        [scanner connect:scanner];
+        expectPads(0, 0);
+        [scanner simulateState:NSWorkspaceSessionDidBecomeActiveNotification];
+        expectPads(201, 101);
+        [scanner simulateState:NSWorkspaceDidWakeNotification];
+        assert(starts == 8 && stops == 6);
+        [scanner simulateState:NSWorkspaceWillSleepNotification];
+        expectPads(0, 0);
+        [scanner simulateState:NSWorkspaceDidWakeNotification];
+        expectPads(201, 101);
+        [scanner stopTimers];
         check(@[], 0);
+        [scanner checkEmptyScan];
         check(@[ usb, renamed ], 202);
         check(@[ fixture(
                   @{@"internal" : @YES,

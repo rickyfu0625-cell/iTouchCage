@@ -40,6 +40,12 @@ static Contacts readContacts(PadState *ctx) {
     os_unfair_lock_unlock(&lock);
     return c;
 }
+// If a lift is lost, stale fingers must not block scrolling indefinitely or
+// linger in the preview. Button pairing lives separately in the router.
+static Contacts currentContacts(PadState *ctx, double time) {
+    Contacts c = readContacts(ctx);
+    return c.count && time - c.frameTime > .25 ? (Contacts){.invalid = YES} : c;
+}
 // Single physical pointer. A new device must never inherit a stale position.
 static PadState *cursorOwner;
 static PadState *lastMotionPad;

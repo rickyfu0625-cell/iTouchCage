@@ -65,6 +65,55 @@ static void mutedCases(void) {
     d = startVolume(YES);
     muted = 0;
     assert(stepTo(&d, .05) == OutputChanged && !volumeWrites);
+    d = startVolume(YES);
+    restoreAfterQuietRead = YES;
+    assert(stepTo(&d, .05) == LevelChanged && !muteWrites && muted && volume == .9f);
+    d = startVolume(YES);
+    restoreOnUnmute = YES;
+    assert(stepTo(&d, .05) == LevelChanged && muteWrites == 1 && volume == .9f);
+    d = startVolume(NO);
+    liftDuringOutputRead = YES;
+    assert(!writeScalar(&d, .5) && !volumeWrites);
+}
+static BOOL interruptedMediaStep(LevelDevice *d, BOOL up) {
+    assert(!up);
+    // System settings changed while checking whether a media key can be sent.
+    volume = luminance = .05f;
+    return NO;
+}
+static void competingChanges(void) {
+    // An old target of 68.75% must never replace a new 5% volume on a DOWN stroke.
+    for (int direct = 0; direct < 2; direct++) {
+        for (int sign = -1; sign <= 1; sign += 2) {
+            LevelDevice d = startVolume(NO);
+            d.directOnly = direct;
+            volume = .05;
+            assert(stepTo(&d, d.previous + sign / 16.) == LevelChanged);
+            assert(!packets && !volumeWrites && volume == .05f);
+            d = (LevelDevice){.backend = AppleBrightness,
+                              .display = screen,
+                              .previous = .75,
+                              .stroke = liveStroke,
+                              .directOnly = direct};
+            luminance = .1;
+            assert(stepTo(&d, d.previous + sign / 16.) == LevelChanged);
+            assert(!packets && !displayWrites && luminance == .1f);
+        }
+    }
+    LevelDevice d = startVolume(NO);
+    // Even tiny differences cannot reverse a fractional step at the cap.
+    volume = .753;
+    assert(stepTo(&d, .751) == LevelChanged && !volumeWrites && !packets);
+    d = startVolume(NO);
+    assert(stepTo(&d, .81) == LevelOK && volumeWrites == 1 && !packets);
+    assert(levelMessage(AdjustVolume, LevelChanged).length);
+    postSystemStep = interruptedMediaStep;
+    d = startVolume(NO);
+    assert(stepTo(&d, .6875) == LevelChanged && volume == .05f && !volumeWrites && !packets);
+    resetLevels();
+    d = (LevelDevice){.backend = AppleBrightness, .display = screen, .previous = luminance, .stroke = 57};
+    assert(stepTo(&d, .4375) == LevelChanged && luminance == .05f && !displayWrites && !packets);
+    postSystemStep = sendMediaStep;
 }
 static void mediaCases(void) {
     assert(!mediaEvent(ProtectOnly, YES, YES));
@@ -211,6 +260,7 @@ int main(void) {
         displayAPI.get = getDisplay;
         displayAPI.set = putDisplay;
         mutedCases();
+        competingChanges();
         mediaCases();
         indicatorCases();
         [[App new] testPulses];

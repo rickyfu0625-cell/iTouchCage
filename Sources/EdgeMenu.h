@@ -12,17 +12,26 @@
     item.enabled = action != NULL;
     return item;
 }
+- (void)refreshPadButton:(PadKind)kind {
+    SegmentChoice *button = deviceBar.buttons[kind == BuiltInPad ? 0 : 1];
+    button.off = !configs[kind].enabled;
+    button.needsDisplay = YES;
+    [button setAccessibilityLabel:[padName(kind)
+                                      stringByAppendingString:button.off ? @"，过滤已关" : @"，过滤已开"]];
+}
 - (void)savePad:(PadKind)kind {
     saveOptions(prefs, kind, configs[kind]);
+    if (kind == selected)
+        [self refreshChoices];
+    else
+        [self refreshPadButton:kind];
     if (started) {
         retryAt = 0;
         [self reconcile];
     } else {
         applyPadOptions(&pads[kind], configs[kind], NO);
+        [self render];
     }
-    if (kind == selected)
-        [self refreshChoices];
-    [self render];
 }
 - (void)setMode:(NSInteger)mode kind:(PadKind)kind {
     if (mode < 0 || mode > 2)
@@ -100,7 +109,7 @@
         NSArray *modes = @[ @"仅防误触", @"单指调节", @"双指调节" ];
         for (NSInteger i = 0; i < 3; i++) {
             NSMenuItem *choice = [self addItem:menu
-                                         title:modes[i]
+                                         title:modes[(NSUInteger)i]
                                       selector:@selector(chooseMode:)
                                           kind:kind
                                            tag:i];
@@ -190,7 +199,7 @@
 - (void)editWidth:(NSSlider *)sender {
     if (editingSide < 0 || editingSide >= SideCount)
         return;
-    int n = (int)lround(sender.doubleValue);
+    int n = (int)lround(fmax(0, fmin(40, sender.doubleValue)));
     sender.doubleValue = n;
     if (configs[selected].width[editingSide] == n)
         return;
@@ -200,12 +209,8 @@
 - (void)refreshChoices {
     PadOptions p = configs[selected];
     deviceBar.index = selected == BuiltInPad ? 0 : 1;
-    for (int i = 0; i < PadCount; i++) {
-        SegmentChoice *b = deviceBar.buttons[i == BuiltInPad ? 0 : 1];
-        b.off = !configs[i].enabled;
-        b.needsDisplay = YES;
-        [b setAccessibilityLabel:[padName(i) stringByAppendingString:b.off ? @"，过滤已关" : @"，过滤已开"]];
-    }
+    for (int i = 0; i < PadCount; i++)
+        [self refreshPadButton:i];
     deviceLabel.stringValue = selected == BuiltInPad ? @"内置过滤" : @"外接过滤";
     padSwitch.state = p.enabled;
     padSwitch.needsDisplay = YES;
@@ -248,7 +253,7 @@
         return;
     [self dismissEditor:nil];
     selected = kind;
-    [prefs setInteger:kind forKey:@"EditingPad"];
+    storeNumber(prefs, @"EditingPad", @(kind));
     lastDrawnFrame = -1;
     [self refreshChoices];
     [self render];

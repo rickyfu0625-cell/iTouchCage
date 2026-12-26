@@ -196,6 +196,8 @@ static void snapshot(NSView *surface, NSString *name) {
            readOptions(sample, ExternalPad).layout.haptics);
     choose(menu, @"启用过滤");
     assert(!ext->enabled && builtin->enabled && selected == BuiltInPad && padSwitch.state);
+    assert(deviceBar.buttons[1].off && !deviceBar.buttons[0].off);
+    assert([deviceBar.buttons[1].accessibilityLabel containsString:@"过滤已关"]);
     [deviceBar.buttons[1] performClick:nil];
     assert(modeBar.index == 0 && !padSwitch.state && captions[LeftSide].percent == 21);
     assert(selected == ExternalPad && !map.edgeLayout.enabled && !ext->motion);

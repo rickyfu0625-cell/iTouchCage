@@ -42,16 +42,24 @@ static BOOL requestDirectIndicator(EdgeAction action, double level) {
 }
 static BOOL (*directIndicator)(EdgeAction, double) = requestDirectIndicator;
 
-// Only for direct controls (e.g. DDC), quiet unmute and errors. Successful
+// For direct controls (e.g. DDC), quiet unmute, limits and errors. Successful
 // media-key steps rely on the system indicator and never show a second panel.
 static NSString *levelMessage(EdgeAction action, LevelStatus status) {
     switch (status) {
     case LevelOK:
         return nil;
+    case LevelMinimum:
+        return action == AdjustBrightness ? @"亮度已到下限" : @"音量已到下限";
+    case LevelMaximum:
+        return action == AdjustBrightness ? @"亮度已到上限" : @"音量已到上限";
+    case StrokeLimit:
+        return @"抬手再滑可继续调节";
     case OutputMuted:
-        return @"仍处于静音，请向上滑动调高音量";
+        return @"仍处于静音，请重新滑动调高音量";
     case OutputChanged:
         return @"输出设备已切换，请重新滑动";
+    case LevelChanged:
+        return action == AdjustBrightness ? @"亮度已变化，请重新滑动" : @"音量已变化，请重新滑动";
     case NotSupported:
         return action == AdjustBrightness ? @"当前主屏不支持亮度调节" : @"当前设备不支持音量调节";
     case LevelFailed:
@@ -62,6 +70,7 @@ static NSString *levelMessage(EdgeAction action, LevelStatus status) {
 @interface LevelReadout : NSView
 @property EdgeAction action;
 @property double value;
+@property BOOL atLimit;
 @property (copy) NSString *message;
 @end
 @implementation LevelReadout
@@ -72,7 +81,7 @@ static NSString *levelMessage(EdgeAction action, LevelStatus status) {
     [panel fill];
     strokePath(panel, tone(0x494a4e, 0xdcdde2), .8);
     NSColor *ink = NSColor.labelColor;
-    NSString *symbol = self.action == AdjustVolume && self.value == 0 && !self.message
+    NSString *symbol = self.action == AdjustVolume && self.value == 0 && (!self.message || self.atLimit)
                            ? @"speaker.slash.fill"
                            : actionSymbol(self.action);
     drawSymbol(symbol, NSMakePoint(23, NSMidY(r)), 15, ink);
@@ -129,6 +138,7 @@ static NSString *levelMessage(EdgeAction action, LevelStatus status) {
     LevelReadout *v = (LevelReadout *)self.contentView;
     v.action = action;
     v.value = value;
+    v.atLimit = isLevelLimit(status);
     v.message = levelMessage(action, status);
     v.needsDisplay = YES;
     [v setAccessibilityLabel:v.message
@@ -143,7 +153,8 @@ static NSString *levelMessage(EdgeAction action, LevelStatus status) {
     if (!self.visible)
         [self orderFrontRegardless];
     NSUInteger key = ++_generation;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((v.message ? 1.8 : .82) * NSEC_PER_SEC)),
+    double duration = v.message && !v.atLimit ? 1.8 : .82;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(duration * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
                        if (self.generation == key)
                            [self orderOut:nil];

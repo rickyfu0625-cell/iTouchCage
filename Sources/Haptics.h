@@ -1,4 +1,4 @@
-// One confirmed level change gets one tactile step. Use the Multitouch ID
+// One confirmed change or push against a limit gets one tap. Use the Multitouch ID
 // of the originating device only; this never writes macOS click preferences.
 static BOOL pulseIsCurrent(LevelRequest r, double time) {
     if (!r.haptics || !r.owner || !r.id || r.id != liveStroke || time < r.changed || time - r.changed > .18)
@@ -13,7 +13,8 @@ static BOOL pulseIsCurrent(LevelRequest r, double time) {
 }
 static BOOL shouldPulse(LevelRequest r, LevelStatus state, BOOL changed, double time) {
     // The device capability is owned by the main loop.
-    return changed && state == LevelOK && r.owner && r.owner->canPulse && pulseIsCurrent(r, time);
+    BOOL tactile = (changed && state == LevelOK) || isLevelLimit(state);
+    return tactile && r.owner && r.owner->canPulse && pulseIsCurrent(r, time);
 }
 static void systemPulse(void) {
     [NSHapticFeedbackManager.defaultPerformer performFeedbackPattern:NSHapticFeedbackPatternGeneric
@@ -47,7 +48,7 @@ static BOOL strongTap(HapticAPI api, LevelRequest r, uint64_t deviceID) {
     return delivered;
 }
 static void deliverPulse(LevelRequest r) {
-    // Dispatch only after shouldPulse() has confirmed a live change.
+    // Dispatch only after shouldPulse() has confirmed a live gesture.
     uint64_t deviceID = r.owner->actuatorID;
     HapticAPI api = actuator;
     if (!deviceID || !hasActuatorAPI(api)) {

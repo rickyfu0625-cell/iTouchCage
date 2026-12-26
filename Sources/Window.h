@@ -197,10 +197,87 @@
     grant.hidden = locate.hidden = run.hidden = YES;
     [self refreshChoices];
 }
+// The event tap and device callbacks are independent of the settings preview.
+// Keep just a low-frequency watchdog when the window is hidden or covered.
+- (void)setPreviewRunning:(BOOL)show {
+    if (!show) {
+        [previewTimer invalidate];
+        previewTimer = nil;
+    } else if (!previewTimer && healthTimer) {
+        lastDrawnFrame = -1;
+        previewTimer = [NSTimer timerWithTimeInterval:1. / 20
+                                               target:self
+                                             selector:@selector(refreshPreview:)
+                                             userInfo:nil
+                                              repeats:YES];
+        previewTimer.tolerance = .005;
+        [NSRunLoop.mainRunLoop addTimer:previewTimer forMode:NSRunLoopCommonModes];
+    }
+}
+- (void)updatePreviewTimer {
+    [self setPreviewRunning:win.visible && !win.miniaturized && !map.notice &&
+                            (win.occlusionState & NSWindowOcclusionStateVisible)];
+}
+- (void)windowDidChangeOcclusionState:(NSNotification *)note {
+    [self updatePreviewTimer];
+}
+- (void)windowDidDeminiaturize:(NSNotification *)note {
+    [self updatePreviewTimer];
+}
+- (void)windowDidMiniaturize:(NSNotification *)note {
+    [self setPreviewRunning:NO];
+}
+- (void)windowWillClose:(NSNotification *)note {
+    [self dismissEditor:nil];
+    [self setPreviewRunning:NO];
+}
+- (void)stopTimers {
+    [self setPreviewRunning:NO];
+    [healthTimer invalidate];
+    healthTimer = nil;
+}
+- (void)startTimers {
+    if (healthTimer || asleep || sessionInactive)
+        return;
+    healthTimer = [NSTimer timerWithTimeInterval:1
+                                          target:self
+                                        selector:@selector(refresh:)
+                                        userInfo:nil
+                                         repeats:YES];
+    healthTimer.tolerance = .1;
+    [NSRunLoop.mainRunLoop addTimer:healthTimer forMode:NSRunLoopCommonModes];
+    [self updatePreviewTimer];
+}
+- (void)workspaceStateChanged:(NSNotification *)note {
+    BOOL paused = asleep || sessionInactive;
+    if ([note.name isEqual:NSWorkspaceWillSleepNotification])
+        asleep = YES;
+    else if ([note.name isEqual:NSWorkspaceDidWakeNotification])
+        asleep = NO;
+    else if ([note.name isEqual:NSWorkspaceSessionDidResignActiveNotification])
+        sessionInactive = YES;
+    else if ([note.name isEqual:NSWorkspaceSessionDidBecomeActiveNotification])
+        sessionInactive = NO;
+    // A wake during fast user switching must not restart another user's filter.
+    if (paused == (asleep || sessionInactive))
+        return;
+    if (asleep || sessionInactive) {
+        [self stopTimers];
+        [self disconnect];
+        [levelPanel orderOut:nil];
+    } else {
+        [self connect:nil];
+        [self startTimers];
+    }
+}
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
     __weak App *owner = self;
     levelFeedback = ^(LevelRequest r, LevelStatus state, double value, BOOL native, BOOL changed) {
         [owner feedback:r status:state value:value native:native changed:changed];
+    };
+    retryFilter = ^{
+        if (failed)
+            [owner refresh:nil];
     };
     [self buildSettingsWithDefaults:NSUserDefaults.standardUserDefaults];
     [self makeTray];
@@ -214,13 +291,14 @@
         [self render];
     }
     [win center];
-    NSTimer *timer = [NSTimer timerWithTimeInterval:1. / 20
-                                             target:self
-                                           selector:@selector(refresh:)
-                                           userInfo:nil
-                                            repeats:YES];
-    [NSRunLoop.mainRunLoop addTimer:timer forMode:NSRunLoopCommonModes];
-    if ([NSProcessInfo.processInfo.arguments containsObject:@"--show"] || (wanted && !authorized) ||
+    NSNotificationCenter *workspace = NSWorkspace.sharedWorkspace.notificationCenter;
+    for (NSNotificationName name in @[
+             NSWorkspaceWillSleepNotification, NSWorkspaceDidWakeNotification,
+             NSWorkspaceSessionDidResignActiveNotification, NSWorkspaceSessionDidBecomeActiveNotification
+         ])
+        [workspace addObserver:self selector:@selector(workspaceStateChanged:) name:name object:nil];
+    [self startTimers];
+    if ([NSProcessInfo.processInfo.arguments containsObject:@"--show"] || !grant.hidden || !loaded ||
         SMAppService.mainAppService.status != SMAppServiceStatusEnabled)
         [self show:nil];
 }
@@ -228,14 +306,16 @@
     return NO;
 }
 - (void)applicationWillTerminate:(NSNotification *)n {
+    [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:self];
+    [self stopTimers];
+    retryFilter = nil;
     levelFeedback = nil;
     [self disconnect];
     [NSStatusBar.systemStatusBar removeStatusItem:tray];
 }
 @end
 
-    int
-    main(int argc, char **argv) {
+int main(int argc, char **argv) {
     @autoreleasepool {
         [NSApplication sharedApplication];
         __attribute__((objc_precise_lifetime)) App *a = [App new];
